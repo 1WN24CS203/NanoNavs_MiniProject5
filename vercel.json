@@ -16,6 +16,10 @@
       "dest": "api/index.py"
     },
     {
+      "src": "/(download|expo)",
+      "dest": "api/index.py"
+    },
+    {
       "src": "/api/(.*)",
       "dest": "api/index.py"
     },

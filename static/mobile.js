@@ -103,12 +103,14 @@ function setAuthenticatedUser(user) {
 }
 
 function setGuestUser() {
+  mobileState.token = 'guest_token';
+  localStorage.setItem('nanonavs_token', 'guest_token');
   mobileState.user = {
     user_id: 'guest_driver',
     username: 'guest',
     full_name: 'Guest Driver',
     role: 'driver',
-    points_balance: 100,
+    points_balance: 5,
     km_driven: 0.0,
     anomalies_reported: 0
   };
@@ -460,23 +462,28 @@ async function stopTrip() {
     openTripReport(data, distanceKm);
   } catch (err) {
     openTripReport({
-      points_earned: Math.max(10, Math.round(distanceKm * 10)),
+      points_earned: Math.min(9, Math.max(1, Math.round(distanceKm * 1.0))),
       report: { road_quality_score: mobileState.roadQualityScore, anomaly_count: mobileState.anomaliesDetected }
     }, distanceKm);
   }
 }
 
 function openTripReport(data, distanceKm) {
-  const pts = data.points_earned || 25;
+  const pts = data.points_earned !== undefined ? data.points_earned : Math.min(9, Math.max(1, Math.round(distanceKm * 1.0)));
   document.getElementById('report-earned-pts').innerText = pts;
   
   if (mobileState.user) {
-    mobileState.user.points_balance = (mobileState.user.points_balance || 0) + pts;
+    if (data.new_points_balance !== undefined && data.new_points_balance !== null) {
+      mobileState.user.points_balance = data.new_points_balance;
+    } else {
+      mobileState.user.points_balance = (mobileState.user.points_balance || 0) + pts;
+    }
     mobileState.user.km_driven = (mobileState.user.km_driven || 0) + distanceKm;
     updateUserUI();
   }
 
-  document.getElementById('report-new-balance').innerText = `New Balance: ${mobileState.user ? mobileState.user.points_balance : 125} pts`;
+  const currentBal = mobileState.user ? mobileState.user.points_balance : (5 + pts);
+  document.getElementById('report-new-balance').innerText = `New Balance: ${currentBal} pts`;
   document.getElementById('rep-dist-val').innerText = `${distanceKm.toFixed(1)} km`;
   document.getElementById('rep-score-val').innerText = mobileState.roadQualityScore;
   document.getElementById('rep-anom-val').innerText = mobileState.anomaliesDetected;
@@ -927,9 +934,9 @@ function initActionListeners() {
           description: 'Citizen driver flagged road hazard'
         })
       });
-      alert('Hazard logged! +25 Points awarded on server verification.');
+      alert('Hazard logged! +2 Points awarded on server verification.');
       if (mobileState.user) {
-        mobileState.user.points_balance += 25;
+        mobileState.user.points_balance += 2;
         updateUserUI();
       }
     } catch (e) {
@@ -1014,7 +1021,7 @@ function initActionListeners() {
     nameField.style.display = 'flex';
     emailField.style.display = 'flex';
     idLbl.innerText = 'Choose Username';
-    submitBtn.innerText = 'Create Account (+100 pts)';
+    submitBtn.innerText = 'Create Account (+5 pts)';
     document.getElementById('auth-title').innerText = 'Driver Registration';
   });
 

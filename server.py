@@ -899,12 +899,12 @@ async def end_trip(req: EndTripRequest):
     trip_frames.pop(trip_id, None)
     trip_metadata.pop(trip_id, None)
 
-    # Award driver reward points (10 pts per km + 25 pts per confirmed anomaly)
+    # Award single-digit driver reward points (1 pt per km + 2 pts per anomaly, capped at single digit 1-9)
     user_id = req.user_id or meta.get("user_id", "guest_driver")
-    points_earned = max(10, int(distance_km * 10) + (len(detected) * 25))
-    new_points_balance = None
-    if user_id and user_id != "guest_driver":
-        new_points_balance = database.award_user_points(user_id, points_earned, f"Trip {trip_id}")
+    dist_pts = max(1, int(round(distance_km * 1.0)))
+    anom_pts = len(detected) * 2
+    points_earned = min(9, dist_pts + anom_pts)
+    new_points_balance = database.award_user_points(user_id, points_earned, f"Trip {trip_id}")
 
     # Broadcast trip end
     await manager.broadcast({
@@ -1151,6 +1151,15 @@ if STATIC_DIR:
     @app.get("/pc")
     async def serve_civic():
         """Dedicated PC Civic Brain & Road Data Manager route on Vercel."""
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+    @app.get("/download")
+    @app.get("/expo")
+    async def serve_download():
+        """Expo React Native & Standalone APK download portal."""
+        dl_file = os.path.join(STATIC_DIR, "download.html")
+        if os.path.exists(dl_file):
+            return FileResponse(dl_file)
         return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
     @app.get("/manifest.json")

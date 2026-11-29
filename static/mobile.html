@@ -34,7 +34,7 @@
         <!-- Rewards Points Pill -->
         <div id="driver-points-pill" class="points-pill" title="Tap to open Rewards Store">
           <i data-lucide="coins" style="width: 13px; height: 13px; color: #fbbf24;"></i>
-          <span id="header-points-val">100 pts</span>
+          <span id="header-points-val">5 pts</span>
         </div>
 
         <!-- Sync Pill -->
@@ -119,7 +119,7 @@
         <div class="cockpit-actions">
           <button id="btn-mobile-flag" class="btn-flag-hazard" disabled>
             <i data-lucide="alert-triangle" style="width: 16px; height: 16px;"></i>
-            Flag Hazard (+25 pts)
+            Flag Hazard (+2 pts)
           </button>
           
           <button id="btn-mobile-toggle-trip" class="btn-main-trip">
@@ -157,14 +157,14 @@
             <span class="rewards-sub">Accumulated Driver Balance</span>
             <div class="rewards-big-score">
               <i data-lucide="coins" style="width: 24px; height: 24px; color: #fbbf24;"></i>
-              <span id="rewards-balance-val">100</span>
+              <span id="rewards-balance-val">5</span>
               <span class="rewards-unit">pts</span>
             </div>
           </div>
           <div class="rewards-earn-rules">
-            <div class="rule-chip"><i data-lucide="navigation" style="width: 11px; height: 11px;"></i> +10 pts / km</div>
-            <div class="rule-chip"><i data-lucide="alert-circle" style="width: 11px; height: 11px;"></i> +25 pts / hazard</div>
-            <div class="rule-chip"><i data-lucide="check" style="width: 11px; height: 11px;"></i> +100 welcome</div>
+            <div class="rule-chip"><i data-lucide="navigation" style="width: 11px; height: 11px;"></i> +1 pt / km</div>
+            <div class="rule-chip"><i data-lucide="alert-circle" style="width: 11px; height: 11px;"></i> +2 pts / hazard</div>
+            <div class="rule-chip"><i data-lucide="check" style="width: 11px; height: 11px;"></i> +5 pts welcome</div>
           </div>
         </div>
 
@@ -206,12 +206,18 @@
             <span class="stat-title">Hazards Flagged</span>
           </div>
           <div class="stat-box">
-            <span class="stat-num" id="profile-points-val">100</span>
+            <span class="stat-num" id="profile-points-val">5</span>
             <span class="stat-title">NanoPoints Balance</span>
           </div>
         </div>
 
         <div class="profile-menu">
+          <a href="/download" class="menu-item-btn" style="text-decoration: none; color: var(--foreground);">
+            <i data-lucide="download" style="width: 16px; height: 16px; color: var(--accent-cyan);"></i>
+            <span>Download Standalone Expo App</span>
+            <i data-lucide="chevron-right" style="width: 14px; height: 14px; margin-left: auto;"></i>
+          </a>
+
           <button id="btn-desktop-switch" class="menu-item-btn">
             <i data-lucide="monitor" style="width: 16px; height: 16px;"></i>
             <span>Switch to PC Command Center</span>
@@ -262,7 +268,7 @@
 
         <div class="auth-tabs">
           <button id="tab-login-btn" class="auth-tab-btn active">Login</button>
-          <button id="tab-signup-btn" class="auth-tab-btn">Sign Up (+100 pts)</button>
+          <button id="tab-signup-btn" class="auth-tab-btn">Sign Up (+5 pts)</button>
         </div>
 
         <form id="auth-form" class="auth-form-stack">
@@ -320,10 +326,10 @@
           <span class="pts-caption">Rewards Earned This Trip</span>
           <div class="pts-big-num">
             <i data-lucide="plus" style="width: 18px; height: 18px; color: #fbbf24;"></i>
-            <span id="report-earned-pts">35</span>
+            <span id="report-earned-pts">2</span>
             <span class="pts-label">pts</span>
           </div>
-          <span id="report-new-balance" class="pts-sub">New Balance: 135 pts</span>
+          <span id="report-new-balance" class="pts-sub">New Balance: 7 pts</span>
         </div>
 
         <div class="report-metrics-grid">

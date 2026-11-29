@@ -738,7 +738,7 @@ class TestAuthenticationAndSecurity:
         assert signup_resp.status_code == 200
         signup_data = signup_resp.json()
         assert "token" in signup_data
-        assert signup_data["user"]["points_balance"] == 100 # Welcome bonus
+        assert signup_data["user"]["points_balance"] == 5 # Single-digit welcome bonus
         token = signup_data["token"]
 
         # 2. Check /api/auth/me with Bearer token
@@ -816,6 +816,40 @@ class TestRewardsAndCouponsMarketplace:
         my_vouchers = wallet_resp.json()["coupons"]
         assert len(my_vouchers) >= 1
         assert my_vouchers[0]["promo_code"] == red_data["redemption"]["promo_code"]
+
+    def test_single_digit_rewards_and_expo_portal(self):
+        # 1. Verify all marketplace coupons have single-digit costs (1-9 pts)
+        cat_resp = self.client.get("/api/rewards/coupons")
+        assert cat_resp.status_code == 200
+        coupons = cat_resp.json()["coupons"]
+        assert len(coupons) >= 5
+        for c in coupons:
+            assert 1 <= c["points_cost"] <= 9, f"Coupon {c['coupon_id']} cost {c['points_cost']} is not single-digit!"
+
+        # 2. Verify new user signup receives single-digit welcome balance (5 pts)
+        new_driver_id = f"single_digit_{int(time.time() * 1000) % 100000}"
+        signup_resp = self.client.post("/api/auth/signup", json={
+            "username": new_driver_id,
+            "email": f"{new_driver_id}@test.com",
+            "password": "pass",
+            "full_name": "Single Digit Driver"
+        })
+        assert signup_resp.status_code == 200
+        assert signup_resp.json()["user"]["points_balance"] == 5
+
+        # 3. Verify guest driver session and immediate redemption
+        guest_me = self.client.get("/api/auth/me", headers={"Authorization": "Bearer guest_token"})
+        assert guest_me.status_code == 200
+        assert guest_me.json()["user"]["points_balance"] >= 1
+
+        # 4. Verify Expo download portal endpoints
+        dl_resp = self.client.get("/download")
+        assert dl_resp.status_code == 200
+        assert "Expo" in dl_resp.text
+
+        expo_resp = self.client.get("/expo")
+        assert expo_resp.status_code == 200
+        assert "Expo" in expo_resp.text
 
 
 class TestStatisticalAveragingAndSeparateUI:

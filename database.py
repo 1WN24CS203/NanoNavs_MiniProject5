@@ -46,7 +46,7 @@ def init_db():
         salt TEXT NOT NULL,
         full_name TEXT NOT NULL,
         role TEXT DEFAULT 'driver',
-        points_balance INTEGER DEFAULT 100,
+        points_balance INTEGER DEFAULT 5,
         km_driven REAL DEFAULT 0.0,
         anomalies_reported INTEGER DEFAULT 0,
         created_at TEXT NOT NULL
@@ -175,6 +175,17 @@ def init_db():
     if coupon_count == 0:
         seed_baseline_coupons(cursor)
         conn.commit()
+
+    # Enforce single-digit reward costs across existing coupons and user accounts
+    cursor.execute("UPDATE coupons SET points_cost = 5 WHERE coupon_id = 'CUP-FUEL-100' AND points_cost > 9;")
+    cursor.execute("UPDATE coupons SET points_cost = 3 WHERE coupon_id = 'CUP-FASTAG-50' AND points_cost > 9;")
+    cursor.execute("UPDATE coupons SET points_cost = 2 WHERE coupon_id = 'CUP-COFFEE-50' AND points_cost > 9;")
+    cursor.execute("UPDATE coupons SET points_cost = 7 WHERE coupon_id = 'CUP-WASH-200' AND points_cost > 9;")
+    cursor.execute("UPDATE coupons SET points_cost = 3 WHERE coupon_id = 'CUP-TYRE-FREE' AND points_cost > 9;")
+    cursor.execute("UPDATE users SET points_balance = 5 WHERE user_id = 'USR-DRIVER-01' AND points_balance > 9;")
+    cursor.execute("UPDATE users SET points_balance = 9 WHERE user_id = 'USR-ADMIN-01' AND points_balance > 9;")
+    cursor.execute("UPDATE users SET points_balance = 5 WHERE user_id = 'guest_driver' AND points_balance > 9;")
+    conn.commit()
 
     # Seed if anomalies table is empty
     cursor.execute("SELECT COUNT(*) as count FROM anomalies;")
@@ -763,7 +774,7 @@ def create_user(
     user_id = f"USR-{uuid.uuid4().hex[:10].upper()}"
     pw_hash, salt = hash_password(password)
     now_str = datetime.now().isoformat()
-    welcome_points = 100
+    welcome_points = 5
 
     cursor.execute(
         """
@@ -840,6 +851,26 @@ def get_user_by_token(token: str) -> Optional[dict]:
     conn = get_db_connection()
     cursor = conn.cursor()
 
+    if token in ("guest_token", "guest"):
+        now_str = datetime.now().isoformat()
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO users (
+                user_id, username, email, password_hash, salt,
+                full_name, role, points_balance, km_driven, anomalies_reported, created_at
+            ) VALUES ('guest_driver', 'guest', 'guest@nanonavs.com', 'none', 'none',
+                      'Guest Driver', 'driver', 5, 0.0, 0, ?)
+            """,
+            (now_str,)
+        )
+        conn.commit()
+        cursor.execute(
+            "SELECT user_id, username, email, full_name, role, points_balance, km_driven, anomalies_reported, created_at FROM users WHERE user_id = 'guest_driver'"
+        )
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
     now = time.time()
     cursor.execute("SELECT * FROM sessions WHERE token = ? AND expires_at > ?", (token, now))
     session = cursor.fetchone()
@@ -896,8 +927,24 @@ def redeem_coupon(user_id: str, coupon_id: str) -> Tuple[Optional[dict], Optiona
     cursor.execute("SELECT points_balance FROM users WHERE user_id = ?", (user_id,))
     user_row = cursor.fetchone()
     if not user_row:
-        conn.close()
-        return None, "User not found."
+        if user_id == "guest_driver":
+            now_str = datetime.now().isoformat()
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO users (
+                    user_id, username, email, password_hash, salt,
+                    full_name, role, points_balance, km_driven, anomalies_reported, created_at
+                ) VALUES ('guest_driver', 'guest', 'guest@nanonavs.com', 'none', 'none',
+                          'Guest Driver', 'driver', 5, 0.0, 0, ?)
+                """,
+                (now_str,)
+            )
+            conn.commit()
+            cursor.execute("SELECT points_balance FROM users WHERE user_id = ?", (user_id,))
+            user_row = cursor.fetchone()
+        else:
+            conn.close()
+            return None, "User not found."
 
     # Get coupon
     cursor.execute("SELECT * FROM coupons WHERE coupon_id = ?", (coupon_id,))
@@ -981,6 +1028,22 @@ def award_user_points(user_id: str, points: int, reason: str = "") -> int:
     cursor.execute("SELECT points_balance FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
     if not row:
+        if user_id == "guest_driver":
+            now_str = datetime.now().isoformat()
+            new_bal = 5 + points
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO users (
+                    user_id, username, email, password_hash, salt,
+                    full_name, role, points_balance, km_driven, anomalies_reported, created_at
+                ) VALUES ('guest_driver', 'guest', 'guest@nanonavs.com', 'none', 'none',
+                          'Guest Driver', 'driver', ?, 0.0, 0, ?)
+                """,
+                (new_bal, now_str),
+            )
+            conn.commit()
+            conn.close()
+            return new_bal
         conn.close()
         return 0
 
@@ -1003,7 +1066,7 @@ def seed_baseline_users(cursor: sqlite3.Cursor):
         INSERT OR IGNORE INTO users (
             user_id, username, email, password_hash, salt,
             full_name, role, points_balance, km_driven, anomalies_reported, created_at
-        ) VALUES ('USR-ADMIN-01', 'admin', 'admin@nanonavs.gov.in', ?, ?, 'BBMP Civic Operations Head', 'admin', 500, 120.0, 14, ?)
+        ) VALUES ('USR-ADMIN-01', 'admin', 'admin@nanonavs.gov.in', ?, ?, 'BBMP Civic Operations Head', 'admin', 9, 120.0, 14, ?)
         """,
         (admin_pw, admin_salt, now_str),
     )
@@ -1015,21 +1078,21 @@ def seed_baseline_users(cursor: sqlite3.Cursor):
         INSERT OR IGNORE INTO users (
             user_id, username, email, password_hash, salt,
             full_name, role, points_balance, km_driven, anomalies_reported, created_at
-        ) VALUES ('USR-DRIVER-01', 'driver1', 'driver@nanonavs.com', ?, ?, 'Rahul Sharma', 'driver', 350, 48.2, 7, ?)
+        ) VALUES ('USR-DRIVER-01', 'driver1', 'driver@nanonavs.com', ?, ?, 'Rahul Sharma', 'driver', 5, 48.2, 7, ?)
         """,
         (driver_pw, driver_salt, now_str),
     )
 
 
 def seed_baseline_coupons(cursor: sqlite3.Cursor):
-    """Seed rewards marketplace coupons."""
+    """Seed rewards marketplace coupons with single-digit point values."""
     sample_coupons = [
         (
             "CUP-FUEL-100",
             "₹100 Fuel Cashback Voucher",
             "HPCL / Indian Oil",
             "Fuel",
-            200,
+            5,
             "₹100 OFF",
             "Valid on petrol or diesel purchase of ₹500 or more at participating fuel pumps.",
             "fuel",
@@ -1040,7 +1103,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "₹50 FASTag Toll Credit",
             "NHAI / PayTM FASTag",
             "Toll",
-            100,
+            3,
             "₹50 FREE",
             "Instant top-up to your linked vehicle FASTag RFID pass for highway tolling.",
             "navigation-2",
@@ -1051,7 +1114,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "50% Off Highway Brew",
             "Third Wave Coffee / CCD",
             "Food",
-            80,
+            2,
             "50% OFF",
             "Enjoy 50% discount on any espresso or cold brew at participating drive-thrus.",
             "coffee",
@@ -1062,7 +1125,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "₹200 Off Express Vehicle Spa",
             "SpeedWash Auto Hub",
             "Service",
-            250,
+            7,
             "₹200 OFF",
             "Complete exterior pressure wash, high-density snow foam rinse, and tyre gloss.",
             "sparkles",
@@ -1073,7 +1136,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "Free Tyre Alignment & Nitrogen",
             "Apollo / MRF Tyres",
             "Service",
-            120,
+            3,
             "FREE SERVICE",
             "Full 4-wheel laser alignment check and nitrogen tire inflation voucher.",
             "disc",

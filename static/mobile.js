@@ -297,6 +297,17 @@ async function toggleTrip() {
 }
 
 async function startTrip() {
+  // Show brief sensor calibration overlay
+  const overlay = document.getElementById('mobile-loading-overlay');
+  if (overlay) {
+    document.getElementById('mobile-loading-title').innerText = 'Arming Edge Telemetry Stream';
+    document.getElementById('mobile-loading-desc').innerText = 'Calibrating Inertial Gyroscope & Synchronizing to Central Brain...';
+    overlay.style.display = 'flex';
+    setTimeout(() => {
+      overlay.style.display = 'none';
+    }, 850);
+  }
+
   mobileState.tripActive = true;
   mobileState.tripId = `TRIP-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
   mobileState.startTime = Date.now();
@@ -764,6 +775,14 @@ function updateOscilloscope(val) {
 
 async function loadRewardsMarketplace() {
   const container = document.getElementById('rewards-store-view');
+  container.innerHTML = `
+    <div class="loading-state" style="padding: 24px 8px; text-align: center;">
+      <img src="/static/assets/loading-graphic.png" class="nanonavs-loading-spinner" alt="Loading vouchers...">
+      <p style="font-size: 0.74rem; color: var(--foreground-muted); margin-top: 8px;">
+        Loading Reward Vouchers from Central Cloud...
+      </p>
+    </div>
+  `;
   try {
     const res = await fetch('/api/rewards/coupons');
     const data = await res.json();
@@ -945,9 +964,9 @@ function initActionListeners() {
   // Refresh Hazards
   document.getElementById('btn-map-refresh').addEventListener('click', fetchUniversalHazards);
 
-  // Switch to Desktop
+  // Switch to Desktop Civic Command Center
   document.getElementById('btn-desktop-switch').addEventListener('click', () => {
-    window.location.href = '/';
+    window.location.href = '/?view=desktop';
   });
 
   // Logout

@@ -9,6 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="NanoNavs Civic">
   <title>NanoNavs — Civic Command & Road Data Manager</title>
   
+  <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <link rel="stylesheet" href="/static/style.css">
@@ -23,20 +24,16 @@
        ========================================================================= -->
   <div id="officer-auth-gate" class="auth-gate-overlay">
     <div class="auth-gate-card">
-      <div class="auth-brand-badge">
-        <div class="brand-symbol" style="width: 36px; height: 36px; border-radius: 10px;">
-          <i data-lucide="shield-check" style="width: 20px; height: 20px; color: var(--accent-cyan);"></i>
-        </div>
-        <div>
-          <h2 style="font-size: 1.25rem; font-weight: 700; color: #fff;">NanoNavs Civic Command</h2>
-          <span style="font-size: 0.75rem; color: var(--foreground-muted); letter-spacing: 0.5px;">
-            MUNICIPAL ROAD DATA MANAGER & BBMP INFRASTRUCTURE
-          </span>
+      <div class="auth-brand-badge" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px;">
+        <img src="/static/assets/logo-wide.jpg" alt="NanoNavs Logo" class="auth-brand-logo">
+        <div class="auth-brand-subgroup">
+          <span class="auth-badge-tag">MUNICIPAL ROAD DATA MANAGER</span>
+          <p class="auth-badge-desc">Central Civic Brain • BBMP Infrastructure Triage</p>
         </div>
       </div>
 
-      <p style="font-size: 0.82rem; color: var(--foreground-muted); margin: 16px 0 20px; line-height: 1.5;">
-        Restricted Officer Access. Authenticate to inspect live road telemetry, audit crowdsourced multi-pass anomalies, and dispatch municipal work orders.
+      <p style="font-size: 0.82rem; color: var(--foreground-muted); margin: 16px 0 20px; line-height: 1.5; text-align: center;">
+        Restricted Officer Access. Authenticate with your municipal password to inspect live road telemetry, audit crowdsourced multi-pass anomalies, and dispatch municipal work orders.
       </p>
 
       <div class="auth-tabs" style="display: flex; gap: 8px; margin-bottom: 16px;">
@@ -82,11 +79,9 @@
     <!-- Precision Header / Navbar -->
     <header class="navbar">
       <div class="nav-brand">
-        <div class="brand-symbol">
-          <i data-lucide="activity" style="width: 16px; height: 16px; stroke-width: 2.2;"></i>
-        </div>
+        <img src="/static/assets/logo-icon.jpg" alt="NanoNavs Logo" class="nav-brand-icon">
         <div class="brand-text">
-          <span>NanoNavs</span>
+          <span class="brand-name">NanoNavs</span>
           <span class="brand-badge">CIVIC DATA MANAGER</span>
         </div>
       </div>

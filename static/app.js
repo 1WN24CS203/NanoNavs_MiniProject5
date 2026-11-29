@@ -469,7 +469,14 @@ async function runVerificationAudit() {
 
   container.style.display = 'block';
   summaryText.innerText = 'RUNNING MATHEMATICAL AUDIT...';
-  checksList.innerHTML = '<div class="loading-state">Testing Slide 13 Hard Gates, Multi-Pass Centroids, and ASTM Scoring...</div>';
+  checksList.innerHTML = `
+    <div class="loading-state" style="padding: 18px 8px; text-align: center;">
+      <img src="/static/assets/loading-graphic.png" class="nanonavs-loading-spinner" alt="Verifying...">
+      <p style="font-size: 0.74rem; color: var(--foreground-muted); margin-top: 8px;">
+        Verifying Slide 13 Hard Gates, Multi-Pass Centroids, and ASTM D6433 Scoring...
+      </p>
+    </div>
+  `;
 
   try {
     const res = await fetch('/api/admin/run-tests', { method: 'POST' });

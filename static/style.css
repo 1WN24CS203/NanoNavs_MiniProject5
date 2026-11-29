@@ -93,6 +93,15 @@ html, body {
   gap: 10px;
 }
 
+.nav-brand-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
 .brand-symbol {
   width: 28px;
   height: 28px;
@@ -1160,6 +1169,53 @@ html, body {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.auth-brand-logo {
+  height: 48px;
+  width: auto;
+  max-width: 240px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 18px rgba(6, 182, 212, 0.28));
+  margin-bottom: 4px;
+}
+
+.auth-badge-tag {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  color: var(--accent-cyan);
+  text-transform: uppercase;
+}
+
+.auth-badge-desc {
+  font-size: 0.72rem;
+  color: var(--foreground-muted);
+  margin-top: 2px;
+}
+
+/* ── NanoNavs Glowing Pulse & Loading Animation ────────────────────────── */
+.nanonavs-loading-spinner {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+  display: inline-block;
+  animation: nanoGlowPulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  filter: drop-shadow(0 0 14px rgba(6, 182, 212, 0.5));
+}
+
+@keyframes nanoGlowPulse {
+  0%, 100% {
+    transform: scale(0.96);
+    filter: drop-shadow(0 0 10px rgba(6, 182, 212, 0.35)) drop-shadow(0 0 20px rgba(6, 182, 212, 0.15));
+    opacity: 0.88;
+  }
+  50% {
+    transform: scale(1.05);
+    filter: drop-shadow(0 0 24px rgba(6, 182, 212, 0.85)) drop-shadow(0 0 45px rgba(6, 182, 212, 0.45));
+    opacity: 1;
+  }
 }
 
 .btn-ghost-action {

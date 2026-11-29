@@ -8,7 +8,11 @@
   ],
   "routes": [
     {
-      "src": "/mobile",
+      "src": "/(mobile|driver)",
+      "dest": "api/index.py"
+    },
+    {
+      "src": "/(civic|admin|pc)",
       "dest": "api/index.py"
     },
     {

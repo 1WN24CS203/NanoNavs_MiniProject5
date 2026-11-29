@@ -9,6 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="NanoNavs Driver">
   <title>NanoNavs Driver — Mobile Edge Sensor Rig</title>
   
+  <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <link rel="stylesheet" href="/static/mobile.css">
@@ -22,12 +23,10 @@
     <!-- Top Mobile Header -->
     <header class="mobile-navbar">
       <div class="brand-group">
-        <div class="brand-badge-symbol">
-          <i data-lucide="activity" style="width: 14px; height: 14px; stroke-width: 2.4;"></i>
-        </div>
+        <img src="/static/assets/logo-icon.jpg" alt="NanoNavs Driver" class="mobile-nav-icon">
         <div class="brand-titles">
           <span class="brand-main">NanoNavs</span>
-          <span class="brand-sub">DRIVER RIG</span>
+          <span class="brand-sub">EDGE SENSOR RIG</span>
         </div>
       </div>
 
@@ -254,11 +253,11 @@
         <div class="sheet-grabber"></div>
         
         <div class="auth-header">
-          <div class="brand-badge-symbol" style="margin: 0 auto 10px;">
-            <i data-lucide="shield-check" style="width: 18px; height: 18px; color: var(--accent-cyan);"></i>
+          <img src="/static/assets/logo-wide.jpg" alt="NanoNavs Logo" class="mobile-auth-logo">
+          <div class="mobile-auth-subgroup">
+            <span class="auth-badge-tag">EDGE TELEMETRY SENSOR RIG</span>
+            <p id="auth-desc" class="auth-sub">Stream sensor data to Central Server Brain & earn redeemable NanoPoints</p>
           </div>
-          <h2 id="auth-title">Driver Sign In</h2>
-          <p id="auth-desc" class="auth-sub">Access your telemetry rig and redeem driving rewards</p>
         </div>
 
         <div class="auth-tabs">
@@ -345,6 +344,15 @@
         <button id="btn-close-report" class="btn-auth-action" style="margin-top: 18px;">
           Done & Collect Points
         </button>
+      </div>
+    </div>
+
+    <!-- MOBILE LOADING / CALIBRATION OVERLAY -->
+    <div id="mobile-loading-overlay" class="mobile-loading-overlay" style="display: none;">
+      <div class="mobile-loading-card">
+        <img src="/static/assets/loading-graphic.png" class="nanonavs-loading-spinner" alt="Calibrating...">
+        <h4 id="mobile-loading-title" style="font-size: 0.95rem; font-weight: 700; color: #fff; margin-top: 10px;">Calibrating Sensors</h4>
+        <p id="mobile-loading-desc" style="font-size: 0.76rem; color: var(--foreground-muted); margin-top: 4px;">Synchronizing with Central Server Brain...</p>
       </div>
     </div>
 

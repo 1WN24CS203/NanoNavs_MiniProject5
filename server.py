@@ -1073,19 +1073,84 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
 
 # ── Static File Mount for Mobile PWA ─────────────────────────────────────────
 
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
-if os.path.exists(STATIC_DIR):
+# ── Static File Mount & Vercel Multi-App Separation Gateway ─────────────────
+
+_candidate_static_dirs = [
+    os.path.join(os.path.dirname(__file__), "static"),
+    os.path.join(os.getcwd(), "agents", "nanonavs-road-anomaly", "static"),
+    os.path.join(os.getcwd(), "static"),
+    os.path.abspath("static"),
+]
+STATIC_DIR = next((d for d in _candidate_static_dirs if os.path.isdir(d)), None)
+
+if STATIC_DIR:
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+    def is_mobile_request(request: Request) -> bool:
+        """
+        Detects whether an incoming request on Vercel is from a mobile phone
+        or requested with explicit mobile override.
+        """
+        # 1. Query parameter override (?view=mobile or ?view=desktop)
+        view = request.query_params.get("view", "").lower()
+        if view == "mobile":
+            return True
+        if view in ("desktop", "civic", "pc"):
+            return False
+
+        # 2. Vercel deployment environment variable override
+        # Useful when deploying two separate Vercel projects from this repo:
+        # - Project 1 (Civic Brain): NANONAVS_APP_MODE=civic
+        # - Project 2 (Driver Rig):  NANONAVS_APP_MODE=mobile
+        app_mode = os.getenv("NANONAVS_APP_MODE", "").lower()
+        if app_mode in ("mobile", "driver"):
+            return True
+        if app_mode in ("civic", "brain", "desktop"):
+            return False
+
+        # 3. User-Agent heuristic detection
+        ua = request.headers.get("user-agent", "").lower()
+        mobile_tokens = [
+            "mobile",
+            "android",
+            "iphone",
+            "ipod",
+            "blackberry",
+            "opera mini",
+            "iemobile",
+            "windows phone"
+        ]
+        return any(t in ua for t in mobile_tokens)
+
     @app.get("/")
-    async def serve_index():
+    async def serve_root(request: Request):
+        """
+        Intelligent Vercel Root Gateway:
+        - When a citizen driver opens nanonavs.vercel.app on their phone:
+          automatically routes to the Driver Edge Telemetry Rig (mobile.html)
+        - When a municipal officer opens nanonavs.vercel.app on their desktop:
+          serves the Civic Command Center & Data Manager (index.html)
+        """
+        if is_mobile_request(request):
+            mobile_file = os.path.join(STATIC_DIR, "mobile.html")
+            if os.path.exists(mobile_file):
+                return FileResponse(mobile_file)
         return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
     @app.get("/mobile")
+    @app.get("/driver")
     async def serve_mobile():
+        """Dedicated Mobile Driver Rig route on Vercel."""
         mobile_file = os.path.join(STATIC_DIR, "mobile.html")
         if os.path.exists(mobile_file):
             return FileResponse(mobile_file)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+    @app.get("/civic")
+    @app.get("/admin")
+    @app.get("/pc")
+    async def serve_civic():
+        """Dedicated PC Civic Brain & Road Data Manager route on Vercel."""
         return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
     @app.get("/manifest.json")

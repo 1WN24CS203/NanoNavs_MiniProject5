@@ -910,14 +910,14 @@ class TestStatisticalAveragingAndSeparateUI:
         assert driver_resp.status_code == 200
         assert "NanoNavs Driver" in driver_resp.text
 
-        # 2. Dedicated Civic Brain Routes (/civic and /admin)
+        # 2. Dedicated Platform Console Routes (/console, /civic and /admin)
         civic_resp = self.client.get("/civic")
         assert civic_resp.status_code == 200
-        assert "NanoNavs Civic" in civic_resp.text
+        assert "NanoNavs" in civic_resp.text and "Console" in civic_resp.text
 
         admin_resp = self.client.get("/admin")
         assert admin_resp.status_code == 200
-        assert "NanoNavs Civic" in admin_resp.text
+        assert "NanoNavs" in admin_resp.text and "Console" in admin_resp.text
 
         # 3. Smart Vercel Device Separation Gateway on /
         # Mobile User-Agent -> routes to Driver Rig
@@ -926,11 +926,11 @@ class TestStatisticalAveragingAndSeparateUI:
         assert smart_mob_resp.status_code == 200
         assert "NanoNavs Driver" in smart_mob_resp.text
 
-        # Desktop User-Agent -> routes to Civic Command Center
+        # Desktop User-Agent -> routes to Platform Console
         desk_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
         smart_desk_resp = self.client.get("/", headers={"user-agent": desk_ua})
         assert smart_desk_resp.status_code == 200
-        assert "NanoNavs Civic" in smart_desk_resp.text
+        assert "NanoNavs" in smart_desk_resp.text and "Console" in smart_desk_resp.text
 
         # Explicit query parameter overrides
         forced_mob = self.client.get("/?view=mobile")
@@ -939,7 +939,7 @@ class TestStatisticalAveragingAndSeparateUI:
 
         forced_desk = self.client.get("/?view=desktop", headers={"user-agent": mob_ua})
         assert forced_desk.status_code == 200
-        assert "NanoNavs Civic" in forced_desk.text
+        assert "NanoNavs" in forced_desk.text and "Console" in forced_desk.text
 
         # 4. Active fleet drivers endpoint
         drivers_resp = self.client.get("/api/drivers")

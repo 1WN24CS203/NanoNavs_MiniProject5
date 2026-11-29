@@ -128,7 +128,7 @@ function updateUserUI() {
   document.getElementById('profile-km-val').innerText = (u.km_driven || 0).toFixed(1);
   document.getElementById('profile-anom-val').innerText = u.anomalies_reported || 0;
   document.getElementById('profile-points-val').innerText = u.points_balance;
-  document.getElementById('profile-role-badge').innerText = u.role === 'admin' ? 'Civic Officer' : 'Verified Driver';
+  document.getElementById('profile-role-badge').innerText = (u.role === 'admin' || u.role === 'staff') ? 'Platform Team' : 'Verified Driver';
 }
 
 // ── Tabbed Viewport Navigation ───────────────────────────────────────────────

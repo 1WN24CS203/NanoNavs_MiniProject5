@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#09090b">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="NanoNavs Civic">
-  <title>NanoNavs — Civic Command & Road Data Manager</title>
+  <meta name="apple-mobile-web-app-title" content="NanoNavs Console">
+  <title>NanoNavs — Platform Data Console & Road Intelligence</title>
   
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
@@ -20,52 +20,52 @@
 <body>
 
   <!-- =========================================================================
-       1. CIVIC OFFICER AUTHENTICATION GATE (AUTHENTICATE FIRST)
+       1. CONSOLE AUTHENTICATION GATE (AUTHENTICATE FIRST)
        ========================================================================= -->
   <div id="officer-auth-gate" class="auth-gate-overlay">
     <div class="auth-gate-card">
-      <div class="auth-brand-badge" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px;">
+      <div class="auth-brand-badge" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px;">
         <img src="/static/assets/logo-wide.jpg" alt="NanoNavs Logo" class="auth-brand-logo">
         <div class="auth-brand-subgroup">
-          <span class="auth-badge-tag">MUNICIPAL ROAD DATA MANAGER</span>
-          <p class="auth-badge-desc">Central Civic Brain • BBMP Infrastructure Triage</p>
+          <span class="auth-badge-tag">PLATFORM DATA CONSOLE</span>
+          <p class="auth-badge-desc">Server-Side Road Telemetry & Defect Intelligence</p>
         </div>
       </div>
 
       <p style="font-size: 0.82rem; color: var(--foreground-muted); margin: 16px 0 20px; line-height: 1.5; text-align: center;">
-        Restricted Officer Access. Authenticate with your municipal password to inspect live road telemetry, audit crowdsourced multi-pass anomalies, and dispatch municipal work orders.
+        Sign in to access live edge sensor streams, multi-pass anomaly triage, road quality scoring, and system resolution queues.
       </p>
 
       <div class="auth-tabs" style="display: flex; gap: 8px; margin-bottom: 16px;">
-        <button id="gate-login-tab" class="seg-btn active" style="flex: 1; padding: 8px;">Officer Login</button>
-        <button id="gate-signup-tab" class="seg-btn" style="flex: 1; padding: 8px;">Register Officer</button>
+        <button id="gate-login-tab" class="seg-btn active" style="flex: 1; padding: 8px;">Sign In</button>
+        <button id="gate-signup-tab" class="seg-btn" style="flex: 1; padding: 8px;">Create Account</button>
       </div>
 
       <form id="officer-auth-form" style="display: flex; flex-direction: column; gap: 14px;">
         <div id="gate-name-wrap" style="display: none;">
-          <label class="field-label">Full Officer Name & Designation</label>
-          <input type="text" id="gate-fullname" class="field-input" placeholder="e.g. Inspector Prathyush (BBMP South)">
+          <label class="field-label">Full Name</label>
+          <input type="text" id="gate-fullname" class="field-input" placeholder="e.g. Operations Engineer">
         </div>
 
         <div>
-          <label class="field-label">Officer Username or Email</label>
-          <input type="text" id="gate-identity" class="field-input" placeholder="admin or officer@bbmp.gov.in" required autocomplete="username">
+          <label class="field-label">Username or Email</label>
+          <input type="text" id="gate-identity" class="field-input" placeholder="admin or employee@nanonavs.internal" required autocomplete="username">
         </div>
 
         <div>
-          <label class="field-label">Access Password</label>
+          <label class="field-label">Password</label>
           <input type="password" id="gate-password" class="field-input" placeholder="••••••••" required autocomplete="current-password">
         </div>
 
         <div id="gate-error" style="display: none; font-size: 0.78rem; color: var(--status-rose); background: rgba(244, 63, 94, 0.1); padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(244, 63, 94, 0.25);"></div>
 
         <button type="submit" id="btn-gate-submit" class="btn-launch" style="margin-top: 6px;">
-          Authenticate & Enter Command Center
+          Enter Platform Console
         </button>
 
         <button type="button" id="btn-demo-officer" class="btn-ghost-action" style="margin-top: 2px;">
           <i data-lucide="key" style="width: 13px; height: 13px; color: var(--accent-cyan);"></i>
-          Quick Demo Officer Login (admin / admin123)
+          Quick Demo Login (admin / admin123)
         </button>
       </form>
     </div>
@@ -73,7 +73,7 @@
 
 
   <!-- =========================================================================
-       2. MAIN CIVIC COMMAND & DATA MANAGEMENT WORKSTATION
+       2. MAIN PLATFORM DATA & ENGINEERING CONSOLE
        ========================================================================= -->
   <div id="root" style="display: none;">
     <!-- Precision Header / Navbar -->
@@ -82,7 +82,7 @@
         <img src="/static/assets/logo-icon.jpg" alt="NanoNavs Logo" class="nav-brand-icon">
         <div class="brand-text">
           <span class="brand-name">NanoNavs</span>
-          <span class="brand-badge">CIVIC DATA MANAGER</span>
+          <span class="brand-badge">PLATFORM CONSOLE</span>
         </div>
       </div>
 
@@ -90,7 +90,7 @@
         <!-- Direct Phone App Launcher -->
         <a href="/mobile" id="btn-open-mobile-app" class="status-pill highlight" style="text-decoration: none; color: var(--foreground); cursor: pointer; border-color: var(--accent-cyan);" title="Open Dedicated Driver Smartphone App">
           <i data-lucide="smartphone" style="width: 13px; height: 13px; color: var(--accent-cyan);"></i>
-          <span>Driver App ↗</span>
+          <span>Driver Rig ↗</span>
         </a>
 
         <!-- Download Expo Mobile App & Standalone APK -->
@@ -99,31 +99,37 @@
           <span>Download App (Expo / APK)</span>
         </a>
 
-        <!-- Central Sync Status -->
+        <!-- Live Server Push Sync Status -->
         <div id="connection-badge" class="status-pill">
           <span class="status-indicator"></span>
-          <span id="connection-text">Central Engine Sync</span>
+          <span id="connection-text">Live Sync</span>
+        </div>
+
+        <!-- Active Database Engine Badge -->
+        <div id="db-engine-badge" class="status-pill" title="Active Backend Database Engine">
+          <i data-lucide="database" style="width: 12px; height: 12px; color: var(--accent-cyan);"></i>
+          <span id="db-engine-text">DB: SQL</span>
         </div>
 
         <!-- Fleet Radar Units Count -->
-        <div class="status-pill" title="Active citizen driver units streaming telemetry">
+        <div class="status-pill" title="Connected smartphone sensor rigs streaming telemetry">
           <i data-lucide="radio" style="width: 12px; height: 12px; stroke-width: 2; color: var(--accent-cyan);"></i>
           <span id="active-drivers-badge">0 Fleet Units Online</span>
         </div>
 
         <!-- Automated System Verification Test Runner -->
-        <button id="btn-run-audit" class="btn-ghost-icon" title="Run Automated Verification Audit on Municipal Data">
+        <button id="btn-run-audit" class="btn-ghost-icon" title="Run Mathematical Verification Audit">
           <i data-lucide="check-check" style="width: 16px; height: 16px; color: var(--status-emerald);"></i>
         </button>
 
-        <!-- Municipal Work Orders Button -->
-        <button id="complaints-modal-btn" class="btn-ghost-icon" title="Municipal Civic Work Orders (BBMP)">
+        <!-- Resolution Action Tickets Button -->
+        <button id="complaints-modal-btn" class="btn-ghost-icon" title="Action Queue & Resolution Tickets">
           <i data-lucide="clipboard-list" style="width: 16px; height: 16px;"></i>
         </button>
 
-        <!-- Officer Profile & Logout -->
+        <!-- User Profile & Logout -->
         <div class="officer-profile-pill">
-          <span id="officer-display-name" style="font-size: 0.78rem; font-weight: 600; color: #fff;">Officer: Admin</span>
+          <span id="officer-display-name" style="font-size: 0.78rem; font-weight: 600; color: #fff;">Account: Admin</span>
           <button id="btn-officer-logout" class="icon-btn-sm" title="Sign Out">
             <i data-lucide="log-out" style="width: 13px; height: 13px;"></i>
           </button>
@@ -138,14 +144,14 @@
       <div id="map"></div>
 
       <!-- =======================================================================
-           CIVIC DATA MANAGEMENT DOCK (LEFT SIDE PANEL)
+           DATA MANAGEMENT DOCK (LEFT SIDE PANEL)
            ======================================================================= -->
       <aside id="civic-data-dock" class="civic-data-dock">
         <!-- Dock Header -->
         <div class="dock-header">
           <div style="display: flex; align-items: center; justify-content: space-between;">
             <div>
-              <span class="dock-title">MUNICIPAL ROAD DATA MANAGER</span>
+              <span class="dock-title">ROAD INTELLIGENCE CONSOLE</span>
               <p class="dock-sub">Crowdsourced Telemetry Triage & Verification</p>
             </div>
             <button id="btn-toggle-dock" class="icon-btn-sm" title="Collapse Panel">
@@ -153,10 +159,10 @@
             </button>
           </div>
 
-          <!-- 4 Municipal KPI Summary Cards -->
+          <!-- 4 KPI Summary Cards -->
           <div class="municipal-kpi-grid">
             <div class="kpi-card">
-              <span class="kpi-label">Audited KM</span>
+              <span class="kpi-label">Audited Distance</span>
               <span id="kpi-km" class="kpi-val">--</span>
             </div>
             <div class="kpi-card">
@@ -164,11 +170,11 @@
               <span id="kpi-defects" class="kpi-val highlight">--</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">City Health PCI</span>
+              <span class="kpi-label">Network Health</span>
               <span id="kpi-pci" class="kpi-val emerald">--</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Open Work Orders</span>
+              <span class="kpi-label">Action Queue</span>
               <span id="kpi-orders" class="kpi-val rose">--</span>
             </div>
           </div>
@@ -178,15 +184,15 @@
         <div class="dock-tabs">
           <button class="dock-tab-btn active" data-dock-tab="hazards">
             <i data-lucide="alert-triangle" style="width: 13px; height: 13px;"></i>
-            Verified Defects
+            Verified Hazards
           </button>
           <button class="dock-tab-btn" data-dock-tab="fleet">
             <i data-lucide="navigation-2" style="width: 13px; height: 13px;"></i>
-            Fleet Radar (<span id="fleet-count-tab">0</span>)
+            Fleet Telemetry (<span id="fleet-count-tab">0</span>)
           </button>
           <button class="dock-tab-btn" data-dock-tab="audit">
             <i data-lucide="shield-check" style="width: 13px; height: 13px;"></i>
-            Verification Audit
+            System Audit
           </button>
         </div>
 
@@ -195,7 +201,7 @@
           <!-- Search & Filter Bar -->
           <div class="dock-search-wrap">
             <i data-lucide="search" style="width: 13px; height: 13px; color: var(--foreground-dim);"></i>
-            <input type="text" id="hazard-search-input" class="dock-search-input" placeholder="Search street, coordinate, or defect ID...">
+            <input type="text" id="hazard-search-input" class="dock-search-input" placeholder="Search coordinate, road name, or hazard ID...">
           </div>
 
           <!-- Severity Filter Chips -->
@@ -216,7 +222,7 @@
           <div class="dock-export-bar">
             <a href="/api/admin/export/csv" target="_blank" class="btn-export">
               <i data-lucide="download" style="width: 12px; height: 12px;"></i>
-              Export BBMP CSV
+              Export Anomaly CSV
             </a>
             <a href="/api/admin/export/geojson" target="_blank" class="btn-export">
               <i data-lucide="map" style="width: 12px; height: 12px;"></i>
@@ -253,7 +259,7 @@
           <div id="audit-results-container" class="audit-results-box" style="display: none;">
             <div class="audit-summary-badge" id="audit-summary-badge">
               <i data-lucide="check-circle" style="width: 16px; height: 16px; color: var(--status-emerald);"></i>
-              <span id="audit-summary-text">ALL 3 SYSTEM VERIFICATIONS PASSED</span>
+              <span id="audit-summary-text">ALL SYSTEM VERIFICATIONS PASSED</span>
             </div>
             <div id="audit-checks-list" style="display: flex; flex-direction: column; gap: 8px; margin-top: 10px;"></div>
           </div>
@@ -319,7 +325,7 @@
         <div class="sheet-actions-cluster">
           <button id="btn-dispatch-bbmp" class="btn-launch" style="font-size: 0.8rem; padding: 10px 14px;">
             <i data-lucide="file-plus" style="width: 14px; height: 14px;"></i>
-            Dispatch BBMP Work Order
+            Dispatch Action Ticket
           </button>
           <button id="btn-mark-verified" class="btn-ghost-action">
             <i data-lucide="check" style="width: 14px; height: 14px; color: var(--status-emerald);"></i>
@@ -334,13 +340,13 @@
 
     </div>
 
-    <!-- MUNICIPAL CIVIC WORK ORDERS MODAL -->
+    <!-- RESOLUTION ACTION TICKETS MODAL -->
     <div id="complaints-modal" class="dialog-backdrop">
       <div class="dialog-window" style="max-width: 720px;">
         <div class="dialog-header">
           <div style="display: flex; align-items: center; gap: 8px;">
             <i data-lucide="clipboard-list" style="width: 18px; height: 18px; color: var(--accent-cyan);"></i>
-            <h3 class="dialog-title">Municipal Civic Work Orders (BBMP)</h3>
+            <h3 class="dialog-title">Defect Action Queue & Work Orders</h3>
           </div>
           <button id="close-complaints-btn" class="btn-ghost-icon">
             <i data-lucide="x" style="width: 16px; height: 16px;"></i>
@@ -349,7 +355,7 @@
 
         <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
           <p style="color: var(--foreground-muted); font-size: 0.8rem;">
-            Central server-dispatched civic public works tickets for municipal contractor repair.
+            Central server-dispatched defect action tickets for road maintenance repair.
           </p>
           <div class="filter-dock" style="position: static; transform: none; padding: 2px;">
             <button class="filter-dock-pill active" data-complaint-filter="all">All</button>
@@ -360,7 +366,7 @@
         </div>
 
         <div id="tickets-container" class="ticket-list">
-          <div style="text-align: center; color: var(--foreground-dim); padding: 30px;">Loading civic tickets...</div>
+          <div style="text-align: center; color: var(--foreground-dim); padding: 30px;">Loading action tickets...</div>
         </div>
       </div>
     </div>

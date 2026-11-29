@@ -1578,3 +1578,65 @@ html, body {
   font-weight: 700;
 }
 
+/* ── Dynamic Universal Map Sync Pulse & GIS Telemetry Elements ────────────── */
+
+.vector-pin.dynamic-update {
+  animation: dynamicBeacon 2.2s cubic-bezier(0.16, 1, 0.3, 1) 3;
+}
+
+@keyframes dynamicBeacon {
+  0% { transform: scale(1); filter: brightness(1) drop-shadow(0 0 0px var(--accent-cyan)); }
+  25% { transform: scale(1.6); filter: brightness(1.7) drop-shadow(0 0 18px var(--accent-cyan)); }
+  50% { transform: scale(1.2); filter: brightness(1.3) drop-shadow(0 0 8px var(--accent-cyan)); }
+  100% { transform: scale(1); filter: brightness(1) drop-shadow(0 0 0px transparent); }
+}
+
+.status-pill.mono {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
+}
+
+.dock-defect-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.dock-passes-badge {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  color: var(--foreground-muted);
+  margin-left: auto;
+}
+
+.dock-defect-addr {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: #fff;
+  margin-bottom: 6px;
+  line-height: 1.3;
+}
+
+.dock-defect-coords {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--accent-cyan);
+  margin-bottom: 6px;
+}
+
+.dock-defect-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.72rem;
+  color: var(--foreground-muted);
+}
+
+

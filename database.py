@@ -15,7 +15,7 @@ import secrets
 import sqlite3
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from models import AnomalyType, DetectedAnomaly, GPSCoordinate, IncidentReport, SeverityLevel
@@ -25,6 +25,52 @@ if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
 else:
     DB_PATH = os.path.join(os.path.dirname(__file__), "nanonavs.db")
 
+# ── Dual Database Backend: MongoDB + SQL (SQLite) ───────────────────────────
+MONGODB_URI = os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URL")
+
+_mongo_client = None
+_mongo_db = None
+
+def get_mongo_db():
+    global _mongo_client, _mongo_db
+    if _mongo_db is None and MONGODB_URI:
+        try:
+            import pymongo
+            _mongo_client = pymongo.MongoClient(MONGODB_URI, serverSelectionTimeoutMS=4000)
+            _mongo_client.admin.command('ping')
+            try:
+                _mongo_db = _mongo_client.get_default_database()
+            except Exception:
+                _mongo_db = _mongo_client["nanonavs"]
+            if _mongo_db is None:
+                _mongo_db = _mongo_client["nanonavs"]
+        except Exception as e:
+            print(f"[NanoNavs DB] MongoDB warning: {e}. Falling back to SQL/SQLite.")
+            _mongo_db = None
+    return _mongo_db
+
+def get_db_engine() -> str:
+    """Returns the currently active database engine name."""
+    if get_mongo_db() is not None:
+        return "MongoDB"
+    return "SQL (SQLite)"
+
+def get_db_status() -> dict:
+    """Status metadata for server health and inspector."""
+    mdb = get_mongo_db()
+    if mdb is not None:
+        return {
+            "engine": "MongoDB",
+            "type": "nosql",
+            "connected": True,
+            "database": mdb.name
+        }
+    return {
+        "engine": "SQL (SQLite)",
+        "type": "sql",
+        "connected": True,
+        "database": os.path.basename(DB_PATH)
+    }
 
 def get_db_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
@@ -488,13 +534,59 @@ def get_trip(trip_id: str) -> Optional[dict]:
 def create_complaint_from_anomaly(
     anomaly_id: str,
     priority: Optional[str] = None,
-    department: str = "Municipal Road Infrastructure / BBMP",
+    department: str = "Operations / Infrastructure Maintenance",
     custom_narrative: str = "",
 ) -> Optional[dict]:
     """
-    Server-side generation of an official civic complaint ticket for municipal public works.
+    Server-side generation of an action ticket for road maintenance.
     Converts raw anomaly detections into actionable work orders.
     """
+    mdb = get_mongo_db()
+    if mdb is not None:
+        anom = mdb.anomalies.find_one({"anomaly_id": anomaly_id}, {"_id": 0})
+        if not anom:
+            return None
+        existing = mdb.complaints.find_one({"anomaly_id": anomaly_id}, {"_id": 0})
+        if existing:
+            return existing
+
+        complaint_id = f"TICK-{anom['anomaly_id']}"
+        now_year = datetime.now().year
+        ticket_number = f"ACT-RD-{now_year}-{anom['anomaly_id']}"
+
+        if not priority:
+            if anom["severity"] == "critical":
+                priority = "P1 - Immediate Hazard"
+            elif anom["severity"] == "high":
+                priority = "P2 - High Priority"
+            else:
+                priority = "P3 - Routine Maintenance"
+
+        narrative = custom_narrative or (
+            f"Action ticket: {anom['anomaly_type'].upper()} detected on {anom.get('address') or 'road segment'}. "
+            f"Recorded peak vertical impact: {anom['peak_vertical_g']:.2f}g at {anom['vehicle_speed_kmh']:.0f} km/h. "
+            f"Verified by {anom.get('verified_count', 1)} passes. Dispatched for surface repair."
+        )
+        ticket_doc = {
+            "complaint_id": complaint_id,
+            "anomaly_id": anom["anomaly_id"],
+            "ticket_number": ticket_number,
+            "priority": priority,
+            "defect_type": anom["anomaly_type"],
+            "latitude": anom["latitude"],
+            "longitude": anom["longitude"],
+            "address": anom.get("address") or "Road Surface",
+            "city": anom.get("city") or "Bengaluru",
+            "department": department,
+            "description": anom.get("description") or f"{anom['anomaly_type']} surface defect",
+            "ai_narrative": narrative,
+            "status": "Submitted",
+            "created_at": datetime.now().isoformat()
+        }
+        mdb.complaints.insert_one(dict(ticket_doc))
+        ticket_doc.pop("_id", None)
+        return ticket_doc
+
     conn = get_db_connection()
     cursor = conn.cursor()
 
@@ -504,16 +596,15 @@ def create_complaint_from_anomaly(
         conn.close()
         return None
 
-    # Check if a complaint already exists for this anomaly
     cursor.execute("SELECT * FROM complaints WHERE anomaly_id = ?", (anomaly_id,))
     existing = cursor.fetchone()
     if existing:
         conn.close()
         return dict(existing)
 
-    complaint_id = f"CMP-{anom['anomaly_id']}"
+    complaint_id = f"TICK-{anom['anomaly_id']}"
     now_year = datetime.now().year
-    ticket_number = f"BBMP-RD-{now_year}-{anom['anomaly_id']}"
+    ticket_number = f"ACT-RD-{now_year}-{anom['anomaly_id']}"
 
     # Priority mapping
     if not priority:
@@ -525,9 +616,9 @@ def create_complaint_from_anomaly(
             priority = "P3 - Routine Maintenance"
 
     narrative = custom_narrative or (
-        f"Automated civic complaint: {anom['anomaly_type'].upper()} detected on {anom['address'] or 'road segment'}. "
+        f"Action ticket: {anom['anomaly_type'].upper()} detected on {anom['address'] or 'road segment'}. "
         f"Recorded peak vertical impact: {anom['peak_vertical_g']:.2f}g at {anom['vehicle_speed_kmh']:.0f} km/h. "
-        f"Verified by {anom['verified_count']} independent vehicles. Dispatched for immediate municipal surface repair."
+        f"Verified by {anom['verified_count']} independent vehicles. Dispatched for surface repair."
     )
 
     now_str = datetime.now().isoformat()
@@ -676,52 +767,52 @@ def seed_baseline_anomalies(cursor: sqlite3.Cursor):
 
 
 def seed_baseline_complaints(cursor: sqlite3.Cursor):
-    """Seed sample civic work order tickets for immediate display."""
+    """Seed sample action tickets for immediate display."""
     now_str = datetime.now().isoformat()
     samples = [
         (
-            "CMP-BBMP-2026-001",
+            "TICK-2026-001",
             "ANM-BLR-001",
-            "BBMP-RD-2026-104",
+            "ACT-RD-2026-104",
             "critical",
             "pothole",
             12.9178,
             77.6235,
             "Silk Board Junction, Outer Ring Road",
             "Bengaluru",
-            "BBMP Road Infrastructure (South Zone)",
-            "High impact pothole (1.85g) causing severe vehicular deceleration and accident risk.",
-            "Verified by 14 crowdsourced sensor units. Immediate asphalt hot-mix patching mandated.",
+            "Road Infrastructure Maintenance (South Corridor)",
+            "High impact pothole (1.85g) causing severe vehicular deceleration and damage risk.",
+            "Verified by 14 crowdsourced sensor passes. Surface repair ticket dispatched.",
             "In Progress",
             now_str,
         ),
         (
-            "CMP-BBMP-2026-002",
+            "TICK-2026-002",
             "ANM-BLR-006",
-            "BBMP-RD-2026-105",
+            "ACT-RD-2026-105",
             "critical",
             "pothole",
             12.9412,
             77.5658,
             "Bull Temple Rd, Basavanagudi",
             "Bengaluru",
-            "BBMP Ward 154 - Basavanagudi",
-            "Deep jagged pothole (1.92g) near BMS College of Engineering front entrance.",
-            "Multiple student and public commuter reports logged. High priority repair ticket dispatched.",
+            "Road Operations Division",
+            "Deep jagged pothole (1.92g) near front entrance.",
+            "Multiple telemetry passes logged. High priority repair order dispatched.",
             "Submitted",
             now_str,
         ),
         (
-            "CMP-BBMP-2026-003",
+            "TICK-2026-003",
             "ANM-BLR-002",
-            "BBMP-RD-2026-098",
+            "ACT-RD-2026-098",
             "moderate",
             "speed_bump",
             12.9234,
             77.6310,
             "14th Main Rd, HSR Layout",
             "Bengaluru",
-            "BBMP Traffic Engineering Cell",
+            "Traffic Engineering & Safety",
             "Unmarked speed table lacking retro-reflective white thermoplastic striping.",
             "Nighttime visibility hazard. Work order dispatched for paint marking.",
             "Resolved",
@@ -1066,7 +1157,7 @@ def seed_baseline_users(cursor: sqlite3.Cursor):
         INSERT OR IGNORE INTO users (
             user_id, username, email, password_hash, salt,
             full_name, role, points_balance, km_driven, anomalies_reported, created_at
-        ) VALUES ('USR-ADMIN-01', 'admin', 'admin@nanonavs.gov.in', ?, ?, 'BBMP Civic Operations Head', 'admin', 9, 120.0, 14, ?)
+        ) VALUES ('USR-ADMIN-01', 'admin', 'admin@nanonavs.internal', ?, ?, 'Server Platform Admin', 'admin', 9, 120.0, 14, ?)
         """,
         (admin_pw, admin_salt, now_str),
     )

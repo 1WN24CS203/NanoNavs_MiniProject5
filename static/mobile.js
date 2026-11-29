@@ -971,7 +971,7 @@ function initActionListeners() {
   // Refresh Hazards
   document.getElementById('btn-map-refresh').addEventListener('click', fetchUniversalHazards);
 
-  // Switch to Desktop Civic Command Center
+  // Switch to Desktop Platform Console
   document.getElementById('btn-desktop-switch').addEventListener('click', () => {
     window.location.href = '/?view=desktop';
   });

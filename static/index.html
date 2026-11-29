@@ -22,7 +22,7 @@
   <!-- =========================================================================
        1. CONSOLE AUTHENTICATION GATE (AUTHENTICATE FIRST)
        ========================================================================= -->
-  <div id="officer-auth-gate" class="auth-gate-overlay">
+  <div id="console-auth-gate" class="auth-gate-overlay">
     <div class="auth-gate-card">
       <div class="auth-brand-badge" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px;">
         <img src="/static/assets/logo-wide.jpg" alt="NanoNavs Logo" class="auth-brand-logo">
@@ -41,7 +41,7 @@
         <button id="gate-signup-tab" class="seg-btn" style="flex: 1; padding: 8px;">Create Account</button>
       </div>
 
-      <form id="officer-auth-form" style="display: flex; flex-direction: column; gap: 14px;">
+      <form id="console-auth-form" style="display: flex; flex-direction: column; gap: 14px;">
         <div id="gate-name-wrap" style="display: none;">
           <label class="field-label">Full Name</label>
           <input type="text" id="gate-fullname" class="field-input" placeholder="e.g. Operations Engineer">
@@ -63,7 +63,7 @@
           Enter Platform Console
         </button>
 
-        <button type="button" id="btn-demo-officer" class="btn-ghost-action" style="margin-top: 2px;">
+        <button type="button" id="btn-demo-login" class="btn-ghost-action" style="margin-top: 2px;">
           <i data-lucide="key" style="width: 13px; height: 13px; color: var(--accent-cyan);"></i>
           Quick Demo Login (admin / admin123)
         </button>
@@ -128,9 +128,9 @@
         </button>
 
         <!-- User Profile & Logout -->
-        <div class="officer-profile-pill">
-          <span id="officer-display-name" style="font-size: 0.78rem; font-weight: 600; color: #fff;">Account: Admin</span>
-          <button id="btn-officer-logout" class="icon-btn-sm" title="Sign Out">
+        <div class="user-profile-pill">
+          <span id="user-display-name" style="font-size: 0.78rem; font-weight: 600; color: #fff;">Account: Admin</span>
+          <button id="btn-user-logout" class="icon-btn-sm" title="Sign Out">
             <i data-lucide="log-out" style="width: 13px; height: 13px;"></i>
           </button>
         </div>
@@ -146,7 +146,7 @@
       <!-- =======================================================================
            DATA MANAGEMENT DOCK (LEFT SIDE PANEL)
            ======================================================================= -->
-      <aside id="civic-data-dock" class="civic-data-dock">
+      <aside id="platform-data-dock" class="platform-data-dock">
         <!-- Dock Header -->
         <div class="dock-header">
           <div style="display: flex; align-items: center; justify-content: space-between;">
@@ -160,7 +160,7 @@
           </div>
 
           <!-- 4 KPI Summary Cards -->
-          <div class="municipal-kpi-grid">
+          <div class="platform-kpi-grid">
             <div class="kpi-card">
               <span class="kpi-label">Audited Distance</span>
               <span id="kpi-km" class="kpi-val">--</span>
@@ -323,7 +323,7 @@
 
         <!-- Work Order Actions -->
         <div class="sheet-actions-cluster">
-          <button id="btn-dispatch-bbmp" class="btn-launch" style="font-size: 0.8rem; padding: 10px 14px;">
+          <button id="btn-dispatch-ticket" class="btn-launch" style="font-size: 0.8rem; padding: 10px 14px;">
             <i data-lucide="file-plus" style="width: 14px; height: 14px;"></i>
             Dispatch Action Ticket
           </button>

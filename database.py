@@ -191,7 +191,7 @@ def init_db():
         longitude REAL NOT NULL,
         address TEXT,
         city TEXT,
-        department TEXT DEFAULT 'Municipal Road Infrastructure / BBMP',
+        department TEXT DEFAULT 'Operations / Infrastructure',
         description TEXT,
         ai_narrative TEXT,
         status TEXT DEFAULT 'Submitted',
@@ -397,7 +397,7 @@ def verify_anomaly(anomaly_id: str) -> Optional[dict]:
 
 
 def resolve_anomaly(anomaly_id: str) -> Optional[dict]:
-    """Mark an anomaly as repaired/resolved by municipal authority or citizen."""
+    """Mark an anomaly as repaired/resolved."""
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute(
@@ -529,7 +529,7 @@ def get_trip(trip_id: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
-# ── Municipal Civic Complaints Module (Server-Side) ──────────────────────────
+# ── Action Tickets & Resolution Queue Module (Server-Side) ──────────────────
 
 def create_complaint_from_anomaly(
     anomaly_id: str,

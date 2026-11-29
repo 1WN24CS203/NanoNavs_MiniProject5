@@ -8,7 +8,7 @@
 
 ### Problem Statement & Intended Users
 - **Problem**: Urban road infrastructure deteriorates continuously, but manual inspection is slow, expensive, and inconsistent. Potholes, cracks, and surface depressions cause vehicle damage, accidents, and commuter delays — especially in rapidly growing cities like Bengaluru where road maintenance cannot keep pace with traffic growth.
-- **Intended Users**: Municipal road maintenance teams, urban planning agencies, fleet operators, ride-sharing companies, and civic-tech developers building smart-city applications.
+- **Intended Users**: Platform data engineers, fleet operators, fleet operators, ride-sharing companies, and civic-tech developers building smart-city applications.
 
 ### Key Features
 - **Full-Fledged Mobile Smartphone App (PWA)**: Runs directly on any iOS or Android phone with "Add to Home Screen" support, native full-screen HUD, and touch-optimized navigation controls.
@@ -310,5 +310,6 @@ All tests run without any API keys or network access.
 ## License
 
 *This project is contributed under the repository's open-source license.*
-#   N a n o N a v s _ M i n i P r o j e c t 5  
+#   N a n o N a v s _ M i n i P r o j e c t 5 
+ 
  

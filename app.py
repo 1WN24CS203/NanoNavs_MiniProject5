@@ -380,7 +380,7 @@ else:
         st.markdown("### 🤖 AI-Enhanced Reports")
         st.markdown(
             "Optional Gemini AI integration generates natural-language incident "
-            "narratives for municipal road maintenance teams."
+            "narratives for road maintenance and operations teams."
         )
 
     st.divider()

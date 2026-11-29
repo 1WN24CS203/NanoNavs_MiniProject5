@@ -13,7 +13,7 @@
 // ── Application State ────────────────────────────────────────────────────────
 
 const consoleState = {
-  token: localStorage.getItem('nanonavs_token') || localStorage.getItem('nanonavs_officer_token') || null,
+  token: localStorage.getItem('nanonavs_token') || null,
   user: null,
   
   // Leaflet map & layers
@@ -53,7 +53,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // ── 1. Console Authentication Gate ──────────────────────────────────────────
 
 async function initConsoleAuth() {
-  const gateEl = document.getElementById('officer-auth-gate');
+  const gateEl = document.getElementById('console-auth-gate');
   const rootEl = document.getElementById('root');
 
   // Verify existing session token
@@ -75,20 +75,22 @@ async function initConsoleAuth() {
   }
 
   // Not logged in: show auth gate, hide console
-  gateEl.style.display = 'flex';
-  rootEl.style.display = 'none';
+  if (gateEl) gateEl.style.display = 'flex';
+  if (rootEl) rootEl.style.display = 'none';
   setupGateEventListeners();
 }
 
 function setConsoleSession(user) {
   consoleState.user = user;
   const displayName = user.full_name || user.username || 'Console User';
-  const nameEl = document.getElementById('officer-display-name');
+  const nameEl = document.getElementById('user-display-name');
   if (nameEl) nameEl.innerText = `Account: ${displayName}`;
   
   // Reveal dashboard
-  document.getElementById('officer-auth-gate').style.display = 'none';
-  document.getElementById('root').style.display = 'block';
+  const gateEl = document.getElementById('console-auth-gate');
+  if (gateEl) gateEl.style.display = 'none';
+  const rootEl = document.getElementById('root');
+  if (rootEl) rootEl.style.display = 'block';
 
   // Initialize Map & Dynamic Data Workstation
   initConsoleMap();
@@ -130,14 +132,20 @@ function setupGateEventListeners() {
   });
 
   // Demo Login Quick Fill
-  document.getElementById('btn-demo-officer').addEventListener('click', () => {
-    document.getElementById('gate-identity').value = 'admin';
-    document.getElementById('gate-password').value = 'admin123';
-    document.getElementById('officer-auth-form').dispatchEvent(new Event('submit'));
-  });
+  const demoBtn = document.getElementById('btn-demo-login');
+  if (demoBtn) {
+    demoBtn.addEventListener('click', () => {
+      document.getElementById('gate-identity').value = 'admin';
+      document.getElementById('gate-password').value = 'admin123';
+      const formEl = document.getElementById('console-auth-form');
+      if (formEl) formEl.dispatchEvent(new Event('submit'));
+    });
+  }
 
   // Form submit
-  document.getElementById('officer-auth-form').addEventListener('submit', async (e) => {
+  const authForm = document.getElementById('console-auth-form');
+  if (authForm) {
+    authForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     errBox.style.display = 'none';
 
@@ -191,15 +199,18 @@ function setupGateEventListeners() {
       errBox.style.display = 'block';
     }
   });
+  }
 
   // Sign out in navbar
-  document.getElementById('btn-officer-logout').addEventListener('click', () => {
-    localStorage.removeItem('nanonavs_token');
-    localStorage.removeItem('nanonavs_officer_token');
-    consoleState.token = null;
-    consoleState.user = null;
-    window.location.reload();
-  });
+  const logoutBtn = document.getElementById('btn-user-logout');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', () => {
+      localStorage.removeItem('nanonavs_token');
+      consoleState.token = null;
+      consoleState.user = null;
+      window.location.reload();
+    });
+  }
 }
 
 // ── 2. Leaflet Universal Map Setup (ArcGIS Dark Gray Canvas) ─────────────────
@@ -639,7 +650,7 @@ function initDockControls() {
   });
 
   // Dock Collapse / Expand
-  const dock = document.getElementById('civic-data-dock');
+  const dock = document.getElementById('platform-data-dock');
   const dockChevron = document.getElementById('dock-chevron-icon');
   document.getElementById('btn-toggle-dock').addEventListener('click', () => {
     dock.classList.toggle('collapsed');
@@ -670,27 +681,30 @@ function initDockControls() {
   });
 
   // Dispatch Action Ticket from sheet
-  document.getElementById('btn-dispatch-bbmp').addEventListener('click', async () => {
-    const anomId = document.getElementById('anomaly-sheet').currentAnomalyId;
-    if (!anomId) return;
-    try {
-      const res = await fetch('/api/complaints/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          anomaly_id: anomId,
-          department: 'Road Infrastructure Maintenance'
-        })
-      });
-      if (res.ok) {
-        alert('Action ticket dispatched to road repair queue!');
-        fetchActionTickets();
-        fetchPlatformStats();
+  const dispatchBtn = document.getElementById('btn-dispatch-ticket');
+  if (dispatchBtn) {
+    dispatchBtn.addEventListener('click', async () => {
+      const anomId = document.getElementById('anomaly-sheet').currentAnomalyId;
+      if (!anomId) return;
+      try {
+        const res = await fetch('/api/complaints/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anomaly_id: anomId,
+            department: 'Road Infrastructure Maintenance'
+          })
+        });
+        if (res.ok) {
+          alert('Action ticket dispatched to road repair queue!');
+          fetchActionTickets();
+          fetchPlatformStats();
+        }
+      } catch (e) {
+        alert('Failed to dispatch action ticket.');
       }
-    } catch (e) {
-      alert('Failed to dispatch action ticket.');
-    }
-  });
+    });
+  }
 
   // Mark Verified
   document.getElementById('btn-mark-verified').addEventListener('click', async () => {

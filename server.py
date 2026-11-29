@@ -241,7 +241,7 @@ class ManualReportRequest(BaseModel):
 class ComplaintRequest(BaseModel):
     anomaly_id: str
     priority: Optional[str] = None
-    department: Optional[str] = "Municipal Road Infrastructure / BBMP"
+    department: Optional[str] = "Operations / Infrastructure Maintenance"
 
 
 class SignupRequest(BaseModel):
@@ -280,7 +280,7 @@ def extract_current_user(request: Request) -> Optional[dict]:
 
 @app.post("/api/auth/signup")
 async def auth_signup(req: SignupRequest):
-    """Registers a new driver or civic officer account and returns session token."""
+    """Registers a new driver or platform account and returns session token."""
     user, err = database.create_user(
         username=req.username,
         email=req.email,
@@ -669,7 +669,7 @@ async def export_anomalies_csv():
     return Response(
         content=csv_data,
         media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=nanonavs_road_hazards_bbmp.csv"}
+        headers={"Content-Disposition": "attachment; filename=nanonavs_road_hazards.csv"}
     )
 
 

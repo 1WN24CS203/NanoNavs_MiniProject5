@@ -205,7 +205,7 @@ class ReportGenerator:
                     system_instruction=(
                         "You are NanoNavs, an expert road infrastructure analyst. "
                         "Generate a concise, professional incident report narrative. "
-                        "Focus on actionable insights for municipal road maintenance teams. "
+                        "Focus on actionable insights for road maintenance and operations teams. "
                         "Be specific about locations, severity, and recommended actions. "
                         "Do not fabricate data — only reference the anomalies provided."
                     ),
@@ -238,7 +238,7 @@ class ReportGenerator:
             f"1. A brief executive summary (2-3 sentences)\n"
             f"2. Key hotspots requiring immediate attention\n"
             f"3. Recommended maintenance actions\n"
-            f"4. Estimated priority level for municipal response"
+            f"4. Estimated priority level for maintenance response"
         )
 
     def save_report(self, report: IncidentReport, format: str = "json") -> str:

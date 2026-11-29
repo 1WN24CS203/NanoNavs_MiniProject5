@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#09090b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="NanoNavs Civic">
+  <title>NanoNavs — Civic Command & Road Data Manager</title>
+  
+  <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <link rel="stylesheet" href="/static/style.css">
+  
+  <!-- Lucide Vector Icons -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+</head>
+<body>
+
+  <!-- =========================================================================
+       1. CIVIC OFFICER AUTHENTICATION GATE (AUTHENTICATE FIRST)
+       ========================================================================= -->
+  <div id="officer-auth-gate" class="auth-gate-overlay">
+    <div class="auth-gate-card">
+      <div class="auth-brand-badge" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px;">
+        <img src="/static/assets/logo-wide.jpg" alt="NanoNavs Logo" class="auth-brand-logo">
+        <div class="auth-brand-subgroup">
+          <span class="auth-badge-tag">MUNICIPAL ROAD DATA MANAGER</span>
+          <p class="auth-badge-desc">Central Civic Brain • BBMP Infrastructure Triage</p>
+        </div>
+      </div>
+
+      <p style="font-size: 0.82rem; color: var(--foreground-muted); margin: 16px 0 20px; line-height: 1.5; text-align: center;">
+        Restricted Officer Access. Authenticate with your municipal password to inspect live road telemetry, audit crowdsourced multi-pass anomalies, and dispatch municipal work orders.
+      </p>
+
+      <div class="auth-tabs" style="display: flex; gap: 8px; margin-bottom: 16px;">
+        <button id="gate-login-tab" class="seg-btn active" style="flex: 1; padding: 8px;">Officer Login</button>
+        <button id="gate-signup-tab" class="seg-btn" style="flex: 1; padding: 8px;">Register Officer</button>
+      </div>
+
+      <form id="officer-auth-form" style="display: flex; flex-direction: column; gap: 14px;">
+        <div id="gate-name-wrap" style="display: none;">
+          <label class="field-label">Full Officer Name & Designation</label>
+          <input type="text" id="gate-fullname" class="field-input" placeholder="e.g. Inspector Prathyush (BBMP South)">
+        </div>
+
+        <div>
+          <label class="field-label">Officer Username or Email</label>
+          <input type="text" id="gate-identity" class="field-input" placeholder="admin or officer@bbmp.gov.in" required autocomplete="username">
+        </div>
+
+        <div>
+          <label class="field-label">Access Password</label>
+          <input type="password" id="gate-password" class="field-input" placeholder="••••••••" required autocomplete="current-password">
+        </div>
+
+        <div id="gate-error" style="display: none; font-size: 0.78rem; color: var(--status-rose); background: rgba(244, 63, 94, 0.1); padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(244, 63, 94, 0.25);"></div>
+
+        <button type="submit" id="btn-gate-submit" class="btn-launch" style="margin-top: 6px;">
+          Authenticate & Enter Command Center
+        </button>
+
+        <button type="button" id="btn-demo-officer" class="btn-ghost-action" style="margin-top: 2px;">
+          <i data-lucide="key" style="width: 13px; height: 13px; color: var(--accent-cyan);"></i>
+          Quick Demo Officer Login (admin / admin123)
+        </button>
+      </form>
+    </div>
+  </div>
+
+
+  <!-- =========================================================================
+       2. MAIN CIVIC COMMAND & DATA MANAGEMENT WORKSTATION
+       ========================================================================= -->
+  <div id="root" style="display: none;">
+    <!-- Precision Header / Navbar -->
+    <header class="navbar">
+      <div class="nav-brand">
+        <img src="/static/assets/logo-icon.jpg" alt="NanoNavs Logo" class="nav-brand-icon">
+        <div class="brand-text">
+          <span class="brand-name">NanoNavs</span>
+          <span class="brand-badge">CIVIC DATA MANAGER</span>
+        </div>
+      </div>
+
+      <div class="nav-cluster">
+        <!-- Direct Phone App Launcher -->
+        <a href="/mobile" id="btn-open-mobile-app" class="status-pill highlight" style="text-decoration: none; color: var(--foreground); cursor: pointer; border-color: var(--accent-cyan);" title="Open Dedicated Driver Smartphone App">
+          <i data-lucide="smartphone" style="width: 13px; height: 13px; color: var(--accent-cyan);"></i>
+          <span>Driver App ↗</span>
+        </a>
+
+        <!-- Download Expo Mobile App & Standalone APK -->
+        <a href="/download" class="status-pill" style="text-decoration: none; color: var(--foreground); cursor: pointer;" title="Download Expo Mobile App & Standalone APK">
+          <i data-lucide="download" style="width: 13px; height: 13px; color: var(--accent-cyan);"></i>
+          <span>Download App (Expo / APK)</span>
+        </a>
+
+        <!-- Central Sync Status -->
+        <div id="connection-badge" class="status-pill">
+          <span class="status-indicator"></span>
+          <span id="connection-text">Central Engine Sync</span>
+        </div>
+
+        <!-- Fleet Radar Units Count -->
+        <div class="status-pill" title="Active citizen driver units streaming telemetry">
+          <i data-lucide="radio" style="width: 12px; height: 12px; stroke-width: 2; color: var(--accent-cyan);"></i>
+          <span id="active-drivers-badge">0 Fleet Units Online</span>
+        </div>
+
+        <!-- Automated System Verification Test Runner -->
+        <button id="btn-run-audit" class="btn-ghost-icon" title="Run Automated Verification Audit on Municipal Data">
+          <i data-lucide="check-check" style="width: 16px; height: 16px; color: var(--status-emerald);"></i>
+        </button>
+
+        <!-- Municipal Work Orders Button -->
+        <button id="complaints-modal-btn" class="btn-ghost-icon" title="Municipal Civic Work Orders (BBMP)">
+          <i data-lucide="clipboard-list" style="width: 16px; height: 16px;"></i>
+        </button>
+
+        <!-- Officer Profile & Logout -->
+        <div class="officer-profile-pill">
+          <span id="officer-display-name" style="font-size: 0.78rem; font-weight: 600; color: #fff;">Officer: Admin</span>
+          <button id="btn-officer-logout" class="icon-btn-sm" title="Sign Out">
+            <i data-lucide="log-out" style="width: 13px; height: 13px;"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Viewport (Split Workstation) -->
+    <div class="viewport">
+      
+      <!-- Leaflet Universal Road Map -->
+      <div id="map"></div>
+
+      <!-- =======================================================================
+           CIVIC DATA MANAGEMENT DOCK (LEFT SIDE PANEL)
+           ======================================================================= -->
+      <aside id="civic-data-dock" class="civic-data-dock">
+        <!-- Dock Header -->
+        <div class="dock-header">
+          <div style="display: flex; align-items: center; justify-content: space-between;">
+            <div>
+              <span class="dock-title">MUNICIPAL ROAD DATA MANAGER</span>
+              <p class="dock-sub">Crowdsourced Telemetry Triage & Verification</p>
+            </div>
+            <button id="btn-toggle-dock" class="icon-btn-sm" title="Collapse Panel">
+              <i data-lucide="chevron-left" id="dock-chevron-icon" style="width: 14px; height: 14px;"></i>
+            </button>
+          </div>
+
+          <!-- 4 Municipal KPI Summary Cards -->
+          <div class="municipal-kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Audited KM</span>
+              <span id="kpi-km" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Verified Defects</span>
+              <span id="kpi-defects" class="kpi-val highlight">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">City Health PCI</span>
+              <span id="kpi-pci" class="kpi-val emerald">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Open Work Orders</span>
+              <span id="kpi-orders" class="kpi-val rose">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dock Segmented Tabs -->
+        <div class="dock-tabs">
+          <button class="dock-tab-btn active" data-dock-tab="hazards">
+            <i data-lucide="alert-triangle" style="width: 13px; height: 13px;"></i>
+            Verified Defects
+          </button>
+          <button class="dock-tab-btn" data-dock-tab="fleet">
+            <i data-lucide="navigation-2" style="width: 13px; height: 13px;"></i>
+            Fleet Radar (<span id="fleet-count-tab">0</span>)
+          </button>
+          <button class="dock-tab-btn" data-dock-tab="audit">
+            <i data-lucide="shield-check" style="width: 13px; height: 13px;"></i>
+            Verification Audit
+          </button>
+        </div>
+
+        <!-- TAB 1: VERIFIED DEFECTS CATALOG -->
+        <div id="dock-tab-hazards" class="dock-tab-content active">
+          <!-- Search & Filter Bar -->
+          <div class="dock-search-wrap">
+            <i data-lucide="search" style="width: 13px; height: 13px; color: var(--foreground-dim);"></i>
+            <input type="text" id="hazard-search-input" class="dock-search-input" placeholder="Search street, coordinate, or defect ID...">
+          </div>
+
+          <!-- Severity Filter Chips -->
+          <div class="filter-pill-row">
+            <button class="filter-pill active" data-filter="all">All</button>
+            <button class="filter-pill" data-filter="pothole">Potholes</button>
+            <button class="filter-pill" data-filter="speed_bump">Speed Bumps</button>
+            <button class="filter-pill" data-filter="crack">Cracks</button>
+            <button class="filter-pill" data-filter="surface_depression">Depressions</button>
+          </div>
+
+          <!-- Scrollable Defect List -->
+          <div id="dock-defect-list" class="defect-scroll-list">
+            <div class="loading-state">Loading crowdsourced road hazards...</div>
+          </div>
+
+          <!-- Export Actions Bar -->
+          <div class="dock-export-bar">
+            <a href="/api/admin/export/csv" target="_blank" class="btn-export">
+              <i data-lucide="download" style="width: 12px; height: 12px;"></i>
+              Export BBMP CSV
+            </a>
+            <a href="/api/admin/export/geojson" target="_blank" class="btn-export">
+              <i data-lucide="map" style="width: 12px; height: 12px;"></i>
+              Export GeoJSON
+            </a>
+          </div>
+        </div>
+
+        <!-- TAB 2: ACTIVE FLEET RADAR -->
+        <div id="dock-tab-fleet" class="dock-tab-content">
+          <div class="fleet-radar-header">
+            <span style="font-size: 0.75rem; color: var(--foreground-muted);">Connected smartphone sensor rigs currently streaming edge road frames:</span>
+          </div>
+          <div id="dock-fleet-list" class="fleet-scroll-list">
+            <div class="loading-state">Scanning active fleet telemetry rigs...</div>
+          </div>
+        </div>
+
+        <!-- TAB 3: VERIFICATION AUDIT SUITE -->
+        <div id="dock-tab-audit" class="dock-tab-content">
+          <div class="audit-suite-card">
+            <h4 style="font-size: 0.85rem; font-weight: 600; color: #fff; margin-bottom: 6px;">
+              Automated Integrity & Verification Suite
+            </h4>
+            <p style="font-size: 0.75rem; color: var(--foreground-muted); line-height: 1.4; margin-bottom: 14px;">
+              Verifies the Review 2 Slide 13 Hard Rejection Gate mathematical formula, crowdsourced multi-pass statistical running averages, and ASTM D6433 Pavement Condition scoring.
+            </p>
+            <button id="btn-trigger-audit-tab" class="btn-launch" style="font-size: 0.8rem; padding: 10px;">
+              <i data-lucide="play-circle" style="width: 15px; height: 15px;"></i>
+              Run Verification Audit
+            </button>
+          </div>
+
+          <div id="audit-results-container" class="audit-results-box" style="display: none;">
+            <div class="audit-summary-badge" id="audit-summary-badge">
+              <i data-lucide="check-circle" style="width: 16px; height: 16px; color: var(--status-emerald);"></i>
+              <span id="audit-summary-text">ALL 3 SYSTEM VERIFICATIONS PASSED</span>
+            </div>
+            <div id="audit-checks-list" style="display: flex; flex-direction: column; gap: 8px; margin-top: 10px;"></div>
+          </div>
+        </div>
+
+      </aside>
+
+      <!-- Floating Map Utility Dock -->
+      <div class="map-floating-dock">
+        <button id="ctrl-center-btn" class="map-tool-btn" title="Center on Bengaluru">
+          <i data-lucide="crosshair" style="width: 16px; height: 16px;"></i>
+        </button>
+        <button id="ctrl-refresh-btn" class="map-tool-btn" title="Refresh Live Anomalies">
+          <i data-lucide="refresh-cw" style="width: 16px; height: 16px;"></i>
+        </button>
+      </div>
+
+      <!-- Anomaly Inspector Drawer (Slide 13 Formulation Breakdown) -->
+      <div id="anomaly-sheet" class="anomaly-sheet">
+        <div class="sheet-header">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <div id="sheet-type-icon" class="type-icon-box"></div>
+            <div>
+              <span id="sheet-type-text" class="sheet-title">POTHOLE DEFECT</span>
+              <span id="sheet-address" class="sheet-subtitle">12.97160, 77.59460</span>
+            </div>
+          </div>
+          <button id="close-sheet-btn" class="btn-ghost-icon">
+            <i data-lucide="x" style="width: 16px; height: 16px;"></i>
+          </button>
+        </div>
+
+        <!-- Slide 13 Mathematical Multi-Pass Metrics -->
+        <div class="sheet-metrics-grid">
+          <div class="sheet-metric-card">
+            <span class="sheet-metric-label">Avg Impact Force</span>
+            <span id="sheet-peak-g" class="sheet-metric-val">1.75 g</span>
+          </div>
+          <div class="sheet-metric-card">
+            <span class="sheet-metric-label">Avg Velocity</span>
+            <span id="sheet-speed" class="sheet-metric-val">42 km/h</span>
+          </div>
+          <div class="sheet-metric-card">
+            <span class="sheet-metric-label">Slide 13 Confidence</span>
+            <span id="sheet-conf" class="sheet-metric-val highlight">88%</span>
+          </div>
+          <div class="sheet-metric-card">
+            <span class="sheet-metric-label">Crowd Confirmations</span>
+            <span id="sheet-verified" class="sheet-metric-val emerald">3 passes</span>
+          </div>
+        </div>
+
+        <div class="slide13-formula-card">
+          <span style="font-size: 0.68rem; color: var(--accent-cyan); font-family: var(--font-mono); font-weight: 700;">
+            REVIEW 2 SLIDE 13 FORMULA: C = G × Σ (w_i · s_i)
+          </span>
+          <span style="font-size: 0.72rem; color: var(--foreground-muted); margin-top: 2px;">
+            Hard Gates G = 1 (Passed) • Phone Handling: Rejected • Multi-Pass Centroid Verified
+          </span>
+        </div>
+
+        <!-- Work Order Actions -->
+        <div class="sheet-actions-cluster">
+          <button id="btn-dispatch-bbmp" class="btn-launch" style="font-size: 0.8rem; padding: 10px 14px;">
+            <i data-lucide="file-plus" style="width: 14px; height: 14px;"></i>
+            Dispatch BBMP Work Order
+          </button>
+          <button id="btn-mark-verified" class="btn-ghost-action">
+            <i data-lucide="check" style="width: 14px; height: 14px; color: var(--status-emerald);"></i>
+            Mark Verified
+          </button>
+          <button id="btn-mark-resolved" class="btn-ghost-action">
+            <i data-lucide="check-check" style="width: 14px; height: 14px; color: var(--accent-cyan);"></i>
+            Mark Resolved
+          </button>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- MUNICIPAL CIVIC WORK ORDERS MODAL -->
+    <div id="complaints-modal" class="dialog-backdrop">
+      <div class="dialog-window" style="max-width: 720px;">
+        <div class="dialog-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <i data-lucide="clipboard-list" style="width: 18px; height: 18px; color: var(--accent-cyan);"></i>
+            <h3 class="dialog-title">Municipal Civic Work Orders (BBMP)</h3>
+          </div>
+          <button id="close-complaints-btn" class="btn-ghost-icon">
+            <i data-lucide="x" style="width: 16px; height: 16px;"></i>
+          </button>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <p style="color: var(--foreground-muted); font-size: 0.8rem;">
+            Central server-dispatched civic public works tickets for municipal contractor repair.
+          </p>
+          <div class="filter-dock" style="position: static; transform: none; padding: 2px;">
+            <button class="filter-dock-pill active" data-complaint-filter="all">All</button>
+            <button class="filter-dock-pill" data-complaint-filter="Submitted">Submitted</button>
+            <button class="filter-dock-pill" data-complaint-filter="In Progress">Active</button>
+            <button class="filter-dock-pill" data-complaint-filter="Resolved">Resolved</button>
+          </div>
+        </div>
+
+        <div id="tickets-container" class="ticket-list">
+          <div style="text-align: center; color: var(--foreground-dim); padding: 30px;">Loading civic tickets...</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -41,7 +41,9 @@ const consoleState = {
   lastSyncTime: 0,
   
   // Active selected anomaly in sheet
-  selectedAnomalyId: null
+  selectedAnomalyId: null,
+  activeBasemapKey: 'google_roadmap',
+  currentBasemapLayer: null
 };
 
 // ── Application Entry Point ──────────────────────────────────────────────────
@@ -213,7 +215,105 @@ function setupGateEventListeners() {
   }
 }
 
-// ── 2. Leaflet Universal Map Setup (CARTO Dark Matter + Resilient Fallback) ──
+// ── 2. Leaflet Universal Map Setup (Free Google Maps Basemap + Multi-Layer Engine) ──
+
+const BASEMAP_PRESETS = {
+  google_roadmap: {
+    name: 'Google Maps (Roads)',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps',
+    night: false
+  },
+  google_hybrid: {
+    name: 'Google Maps (Satellite)',
+    url: 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps Imagery',
+    night: false
+  },
+  google_night: {
+    name: 'Google Maps (Night)',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps',
+    night: true
+  },
+  osm_roads: {
+    name: 'OpenStreetMap (OSM)',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    subdomains: [],
+    maxZoom: 19,
+    maxNativeZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors',
+    night: false
+  }
+};
+
+function createBasemapLayer(presetKey) {
+  const preset = BASEMAP_PRESETS[presetKey] || BASEMAP_PRESETS.google_roadmap;
+  const layer = L.tileLayer(preset.url, {
+    attribution: preset.attribution,
+    subdomains: preset.subdomains || [],
+    maxZoom: preset.maxZoom,
+    maxNativeZoom: preset.maxNativeZoom
+  });
+
+  layer.on('tileerror', function(error) {
+    if (error && error.tile && error.coords) {
+      error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
+    }
+  });
+
+  return layer;
+}
+
+function showToast(msg) {
+  let toast = document.getElementById('console-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'console-toast';
+    toast.className = 'console-toast';
+    document.body.appendChild(toast);
+  }
+  toast.innerText = msg;
+  toast.classList.add('visible');
+  clearTimeout(toast._timeout);
+  toast._timeout = setTimeout(() => {
+    toast.classList.remove('visible');
+  }, 2200);
+}
+
+function setBasemap(presetKey) {
+  if (!consoleState.map) return;
+  const preset = BASEMAP_PRESETS[presetKey] || BASEMAP_PRESETS.google_roadmap;
+  if (consoleState.currentBasemapLayer) {
+    consoleState.map.removeLayer(consoleState.currentBasemapLayer);
+  }
+  const newLayer = createBasemapLayer(presetKey);
+  newLayer.addTo(consoleState.map);
+  newLayer.bringToBack();
+  consoleState.currentBasemapLayer = newLayer;
+  consoleState.activeBasemapKey = presetKey;
+
+  const mapEl = document.getElementById('map');
+  if (mapEl) {
+    if (preset.night) {
+      mapEl.classList.add('map-night-mode');
+    } else {
+      mapEl.classList.remove('map-night-mode');
+    }
+  }
+
+  localStorage.setItem('nanonavs_basemap', presetKey);
+  showToast(`Basemap: ${preset.name}`);
+}
 
 function initConsoleMap() {
   if (consoleState.map) return;
@@ -223,21 +323,16 @@ function initConsoleMap() {
     attributionControl: false
   }).setView([12.9716, 77.5946], 13);
 
-  // Global High-Resolution Dark Basemap (CARTO Dark Matter - Zero missing tiles worldwide)
-  const cartoDark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-    subdomains: 'abcd',
-    maxZoom: 20
-  });
+  // Set default basemap: Google Maps Roadmap (Free, extreme zoom detail, zero missing tiles)
+  const defaultKey = localStorage.getItem('nanonavs_basemap') || 'google_roadmap';
+  consoleState.currentBasemapLayer = createBasemapLayer(defaultKey);
+  consoleState.currentBasemapLayer.addTo(consoleState.map);
+  consoleState.activeBasemapKey = defaultKey;
 
-  // Resilient fallback to OpenStreetMap if tile load ever fails
-  cartoDark.on('tileerror', function(error) {
-    if (error && error.tile && error.coords) {
-      error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
-    }
-  });
-
-  cartoDark.addTo(consoleState.map);
+  const mapEl = document.getElementById('map');
+  if (mapEl && (BASEMAP_PRESETS[defaultKey] || {}).night) {
+    mapEl.classList.add('map-night-mode');
+  }
 
   consoleState.anomalyMarkersGroup = L.layerGroup().addTo(consoleState.map);
   consoleState.peerDriversGroup = L.layerGroup().addTo(consoleState.map);
@@ -669,6 +764,15 @@ function initDockControls() {
   });
 
   // Map Tools
+  const layerBtn = document.getElementById('ctrl-layer-btn');
+  if (layerBtn) {
+    layerBtn.addEventListener('click', () => {
+      const keys = ['google_roadmap', 'google_hybrid', 'google_night', 'osm_roads'];
+      const currentIdx = keys.indexOf(consoleState.activeBasemapKey);
+      const nextKey = keys[(currentIdx + 1) % keys.length];
+      setBasemap(nextKey);
+    });
+  }
   document.getElementById('ctrl-center-btn').addEventListener('click', () => {
     if (consoleState.map) consoleState.map.setView([12.9716, 77.5946], 13);
   });

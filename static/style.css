@@ -1362,13 +1362,21 @@ html, body {
   color: var(--foreground-muted);
   cursor: pointer;
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  white-space: nowrap;
+  gap: 6px;
+  white-space: nowrap !important;
   overflow: hidden;
   text-overflow: ellipsis;
   transition: all 0.15s ease;
+}
+
+.dock-tab-btn i,
+.dock-tab-btn svg {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
 }
 
 .dock-tab-btn span {
@@ -1649,5 +1657,38 @@ html, body {
   font-size: 0.72rem;
   color: var(--foreground-muted);
 }
+
+/* ── Floating Basemap & Action Toast ────────────────────────────────────── */
+.console-toast {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  background: rgba(18, 18, 22, 0.94);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--accent-cyan);
+  color: var(--foreground);
+  padding: 8px 16px;
+  border-radius: var(--radius-md);
+  font-size: 0.78rem;
+  font-weight: 600;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+  z-index: 9999;
+  opacity: 0;
+  transform: translateY(12px);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+.console-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ── Night Mode Map Tile Filter (Zero External API Keys) ─────────────────── */
+#map.map-night-mode .leaflet-tile-pane,
+#mobile-mini-map.map-night-mode .leaflet-tile-pane,
+#mobile-full-map.map-night-mode .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
+}
+
 
 

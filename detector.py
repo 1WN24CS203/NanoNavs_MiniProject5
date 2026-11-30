@@ -63,7 +63,7 @@ class AnomalyDetector:
         min_confidence: float = 0.4,
         enable_acoustic: bool = True,
         enable_handling_guard: bool = True,
-        min_speed_kmh: float = 0.0,
+        min_speed_kmh: float = 15.0,
     ):
         """
         Args:
@@ -71,7 +71,7 @@ class AnomalyDetector:
             min_confidence: Minimum confidence score to emit a detection.
             enable_acoustic: Whether to use acoustic data for fusion.
             enable_handling_guard: Whether to reject false spikes from phone movements.
-            min_speed_kmh: Minimum vehicle speed required for valid road events.
+            min_speed_kmh: Minimum vehicle speed required for valid road events (default 15 km/h).
         """
         self.window_size = window_size
         self.min_confidence = min_confidence
@@ -81,6 +81,7 @@ class AnomalyDetector:
         self._window: List[SensorFrame] = []
         self._detections: List[DetectedAnomaly] = []
         self._cooldown_frames = 0
+        self._gravity_est_z = 1.0
 
     def process_frame(self, frame: SensorFrame) -> Optional[DetectedAnomaly]:
         """
@@ -122,6 +123,7 @@ class AnomalyDetector:
         self._window.clear()
         self._detections.clear()
         self._cooldown_frames = 0
+        self._gravity_est_z = 1.0
 
     def _analyse_window(self, current_frame: SensorFrame) -> Optional[DetectedAnomaly]:
         """

@@ -9,10 +9,14 @@
   <meta name="apple-mobile-web-app-title" content="NanoNavs Driver">
   <title>NanoNavs Driver — Mobile Edge Sensor Rig</title>
   
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
-  <link rel="stylesheet" href="/static/mobile.css">
+  <link rel="stylesheet" href="/static/mobile.css?v=4.0.0">
   
   <!-- Lucide Vector Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
@@ -227,6 +231,12 @@
             <i data-lucide="chevron-right" style="width: 14px; height: 14px; margin-left: auto;"></i>
           </button>
 
+          <button id="btn-force-cache-clear" class="menu-item-btn" style="color: var(--accent-cyan);">
+            <i data-lucide="rotate-ccw" style="width: 16px; height: 16px;"></i>
+            <span>Force Update & Clear App Cache</span>
+            <i data-lucide="chevron-right" style="width: 14px; height: 14px; margin-left: auto;"></i>
+          </button>
+
           <button id="btn-mobile-logout" class="menu-item-btn danger">
             <i data-lucide="log-out" style="width: 16px; height: 16px;"></i>
             <span>Sign Out</span>
@@ -368,7 +378,7 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/static/audio-keepalive.js"></script>
-  <script src="/static/mobile.js"></script>
+  <script src="/static/audio-keepalive.js?v=4.0.0"></script>
+  <script src="/static/mobile.js?v=4.0.0"></script>
 </body>
 </html>

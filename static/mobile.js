@@ -1090,6 +1090,32 @@ function initActionListeners() {
     window.location.href = '/?view=desktop';
   });
 
+  // Force Update & Clear App Cache
+  const clearCacheBtn = document.getElementById('btn-force-cache-clear');
+  if (clearCacheBtn) {
+    clearCacheBtn.addEventListener('click', async () => {
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map(k => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const registrations = await navigator.serviceWorker.getRegistrations();
+          for (let r of registrations) {
+            await r.unregister();
+          }
+        }
+        localStorage.clear();
+        showMobileToast('Cache cleared! Fetching fresh version...');
+        setTimeout(() => {
+          window.location.reload(true);
+        }, 800);
+      } catch (e) {
+        window.location.reload(true);
+      }
+    });
+  }
+
   // Logout
   document.getElementById('btn-mobile-logout').addEventListener('click', () => {
     localStorage.removeItem('nanonavs_token');
@@ -1275,7 +1301,22 @@ async function fetchUniversalHazards() {
 
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/sw.js?v=4.0.0')
+      .then((reg) => {
+        reg.update();
+        reg.addEventListener('updatefound', () => {
+          const newWorker = reg.installing;
+          if (newWorker) {
+            newWorker.addEventListener('statechange', () => {
+              if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                showMobileToast('New update detected, applying...');
+                setTimeout(() => window.location.reload(true), 1200);
+              }
+            });
+          }
+        });
+      })
+      .catch(() => {});
   }
 }
 

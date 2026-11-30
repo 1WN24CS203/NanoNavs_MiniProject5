@@ -257,30 +257,17 @@ def init_db():
         seed_baseline_coupons(cursor)
         conn.commit()
 
-    # Enforce single-digit reward costs across existing coupons and user accounts
+    # Enforce single-digit reward costs across coupons
     cursor.execute("UPDATE coupons SET points_cost = 5 WHERE coupon_id = 'CUP-FUEL-100' AND points_cost > 9;")
     cursor.execute("UPDATE coupons SET points_cost = 3 WHERE coupon_id = 'CUP-FASTAG-50' AND points_cost > 9;")
     cursor.execute("UPDATE coupons SET points_cost = 2 WHERE coupon_id = 'CUP-COFFEE-50' AND points_cost > 9;")
     cursor.execute("UPDATE coupons SET points_cost = 7 WHERE coupon_id = 'CUP-WASH-200' AND points_cost > 9;")
     cursor.execute("UPDATE coupons SET points_cost = 3 WHERE coupon_id = 'CUP-TYRE-FREE' AND points_cost > 9;")
-    cursor.execute("UPDATE users SET points_balance = 5 WHERE user_id = 'USR-DRIVER-01' AND points_balance > 9;")
-    cursor.execute("UPDATE users SET points_balance = 9 WHERE user_id = 'USR-ADMIN-01' AND points_balance > 9;")
-    cursor.execute("UPDATE users SET points_balance = 5 WHERE user_id = 'guest_driver' AND points_balance > 9;")
+    cursor.execute("UPDATE users SET points_balance = 0 WHERE username = 'admin';")
     conn.commit()
 
-    # Seed if anomalies table is empty
-    cursor.execute("SELECT COUNT(*) as count FROM anomalies;")
-    count = cursor.fetchone()["count"]
-    if count == 0:
-        seed_baseline_anomalies(cursor)
-        conn.commit()
-
-    # Seed if complaints table is empty
-    cursor.execute("SELECT COUNT(*) as count FROM complaints;")
-    complaint_count = cursor.fetchone()["count"]
-    if complaint_count == 0:
-        seed_baseline_complaints(cursor)
-        conn.commit()
+    # Note: Baseline test anomalies and complaints are deliberately NOT auto-seeded,
+    # ensuring the platform remains clean and authentic for real vehicle telemetry.
 
     conn.close()
 
@@ -298,6 +285,41 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     )
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     return r * c
+
+
+def wipe_all_test_data() -> dict:
+    """Wipes all simulated, test, and demo data from both SQLite and MongoDB, leaving a fresh clean slate."""
+    # 1. SQLite cleanup
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM anomalies;")
+    cursor.execute("DELETE FROM complaints;")
+    cursor.execute("DELETE FROM trips;")
+    cursor.execute("DELETE FROM user_coupons;")
+    cursor.execute("DELETE FROM users WHERE username != 'admin';")
+    cursor.execute("UPDATE users SET points_balance = 0, km_driven = 0.0, anomalies_reported = 0 WHERE username = 'admin';")
+    conn.commit()
+    conn.close()
+
+    # 2. MongoDB cleanup
+    mdb = get_mongo_db()
+    if mdb is not None:
+        try:
+            mdb.anomalies.delete_many({})
+            mdb.complaints.delete_many({})
+            mdb.trips.delete_many({})
+            mdb.user_coupons.delete_many({})
+            mdb.users.delete_many({"username": {"$ne": "admin"}})
+            mdb.users.update_one({"username": "admin"}, {"$set": {"points_balance": 0, "km_driven": 0.0, "anomalies_reported": 0}})
+        except Exception as e:
+            print(f"[NanoNavs DB] MongoDB wipe error: {e}")
+
+    return {
+        "status": "success",
+        "message": "All test anomalies, complaints, trips, and demo accounts successfully wiped. Ready for fresh live road telemetry.",
+        "anomalies_count": 0,
+        "trips_count": 0
+    }
 
 
 def insert_or_update_anomaly(

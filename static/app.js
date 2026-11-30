@@ -411,7 +411,14 @@ function renderDockDefectList() {
   const list = consoleState.filteredAnomalies;
 
   if (list.length === 0) {
-    container.innerHTML = '<div class="loading-state">No matching verified defects found.</div>';
+    container.innerHTML = `
+      <div style="text-align: center; padding: 48px 18px; color: var(--foreground-muted);">
+        <i data-lucide="shield-check" style="width: 28px; height: 28px; color: var(--status-emerald); margin: 0 auto 10px; display: block;"></i>
+        <div style="font-weight: 700; font-size: 0.86rem; color: #fff; margin-bottom: 4px;">Zero Hazards Recorded</div>
+        <div style="font-size: 0.72rem; line-height: 1.4; color: var(--foreground-dim);">The system database is clean. Drive with the Mobile Rig to record live real-world road anomalies.</div>
+      </div>
+    `;
+    if (window.lucide) window.lucide.createIcons();
     return;
   }
 
@@ -464,6 +471,21 @@ window.selectDefectFromDock = function(anomalyId) {
  */
 function syncDefectsOnMap(anomalies, shouldPulse) {
   if (!consoleState.anomalyMarkersGroup || !consoleState.map) return;
+
+  if (!anomalies || anomalies.length === 0) {
+    consoleState.anomalyMarkersGroup.clearLayers();
+    consoleState.anomalyMarkers = {};
+    return;
+  }
+
+  // Prune deleted or wiped anomalies
+  const incomingIds = new Set(anomalies.map(a => a.anomaly_id));
+  Object.keys(consoleState.anomalyMarkers).forEach((id) => {
+    if (!incomingIds.has(id)) {
+      consoleState.anomalyMarkersGroup.removeLayer(consoleState.anomalyMarkers[id]);
+      delete consoleState.anomalyMarkers[id];
+    }
+  });
 
   const typeSVGs = {
     pothole: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',

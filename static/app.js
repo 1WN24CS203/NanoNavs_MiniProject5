@@ -1,26 +1,27 @@
 /**
- * NanoNavs Civic Command Center & Municipal Road Data Manager
+ * NanoNavs Platform Data Console & Universal Road Intelligence
  * 
- * Strict Civic Data Management Workstation:
- * - Pure observation, management, verification, and municipal triage
- * - Zero driving simulation or client data generation on PC
- * - Strict Officer Authentication Gate (Authenticate before entering)
- * - Live Fleet Radar for crowdsourced citizen driver telemetry
- * - Review 2 Slide 13 Mathematical Verification & Audit Suite
- * - BBMP Civic Work Order Management & Export (CSV / GeoJSON)
+ * High-Performance Server-Side Telemetry & Data Management:
+ * - Pure observation, multi-pass statistical verification, and resolution dispatch
+ * - Zero client-side driving simulation on PC
+ * - Console Authentication Gate for server-side team members and engineers
+ * - Universal Dynamic Map Synchronization (Server-Sent Events + WebSockets + Delta Polling)
+ * - Review 2 Slide 13 Mathematical Verification & Automated Audit Suite
+ * - Multi-Pass Defect Resolution Queue & Standard Data Exports (CSV / GeoJSON)
  */
 
 // ── Application State ────────────────────────────────────────────────────────
 
-const civicState = {
-  officerToken: localStorage.getItem('nanonavs_officer_token') || null,
-  officerUser: null,
+const consoleState = {
+  token: localStorage.getItem('nanonavs_token') || null,
+  user: null,
   
   // Leaflet map & layers
   map: null,
   anomalyMarkersGroup: null,
   peerDriversGroup: null,
-  peerMarkers: {},
+  anomalyMarkers: {},  // Map anomaly_id -> L.Marker for fast dynamic updates
+  peerMarkers: {},     // Map user_id -> L.Marker
   
   // Data caches
   anomalies: [],
@@ -30,38 +31,43 @@ const civicState = {
   drivers: [],
   complaints: [],
   stats: {},
+  dbEngine: 'SQL (SQLite)',
   
-  // WebSocket & Polling
+  // Dynamic sync streams & timers
+  eventSource: null,
   ws: null,
   wsConnected: false,
-  pollTimer: null,
+  deltaTimer: null,
+  lastSyncTime: 0,
   
-  // Active selected anomaly
-  selectedAnomalyId: null
+  // Active selected anomaly in sheet
+  selectedAnomalyId: null,
+  activeBasemapKey: 'google_roadmap',
+  currentBasemapLayer: null
 };
 
 // ── Application Entry Point ──────────────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', () => {
-  initOfficerAuth();
+  initConsoleAuth();
 });
 
-// ── 1. Officer Authentication Gate (Strict Gatekeeping) ──────────────────────
+// ── 1. Console Authentication Gate ──────────────────────────────────────────
 
-async function initOfficerAuth() {
-  const gateEl = document.getElementById('officer-auth-gate');
+async function initConsoleAuth() {
+  const gateEl = document.getElementById('console-auth-gate');
   const rootEl = document.getElementById('root');
 
-  // Verify existing token
-  if (civicState.officerToken) {
+  // Verify existing session token
+  if (consoleState.token) {
     try {
       const res = await fetch('/api/auth/me', {
-        headers: { 'Authorization': `Bearer ${civicState.officerToken}` }
+        headers: { 'Authorization': `Bearer ${consoleState.token}` }
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.user && data.user.role === 'admin') {
-          setOfficerSession(data.user);
+        if (data.user) {
+          setConsoleSession(data.user);
           return;
         }
       }
@@ -70,28 +76,33 @@ async function initOfficerAuth() {
     }
   }
 
-  // Not logged in: show gate, hide dashboard
-  gateEl.style.display = 'flex';
-  rootEl.style.display = 'none';
+  // Not logged in: show auth gate, hide console
+  if (gateEl) gateEl.style.display = 'flex';
+  if (rootEl) rootEl.style.display = 'none';
   setupGateEventListeners();
 }
 
-function setOfficerSession(user) {
-  civicState.officerUser = user;
-  document.getElementById('officer-display-name').innerText = `Officer: ${user.full_name || user.username} (BBMP Road Safety)`;
+function setConsoleSession(user) {
+  consoleState.user = user;
+  const displayName = user.full_name || user.username || 'Console User';
+  const nameEl = document.getElementById('user-display-name');
+  if (nameEl) nameEl.innerText = `Account: ${displayName}`;
   
   // Reveal dashboard
-  document.getElementById('officer-auth-gate').style.display = 'none';
-  document.getElementById('root').style.display = 'block';
+  const gateEl = document.getElementById('console-auth-gate');
+  if (gateEl) gateEl.style.display = 'none';
+  const rootEl = document.getElementById('root');
+  if (rootEl) rootEl.style.display = 'block';
 
-  // Initialize Map & Data Workstation
-  initCivicMap();
-  initWebSocket();
+  // Initialize Map & Dynamic Data Workstation
+  initConsoleMap();
+  initDynamicSync();
   initDockControls();
-  fetchMunicipalStats();
+  fetchDbEngineStatus();
+  fetchPlatformStats();
   fetchUniversalDefects();
   fetchActiveFleetDrivers();
-  fetchCivicWorkOrders();
+  fetchActionTickets();
   
   if (window.lucide) window.lucide.createIcons();
 }
@@ -110,7 +121,7 @@ function setupGateEventListeners() {
     loginTab.classList.add('active');
     signupTab.classList.remove('active');
     nameWrap.style.display = 'none';
-    submitBtn.innerText = 'Authenticate & Enter Command Center';
+    submitBtn.innerText = 'Enter Platform Console';
   });
 
   signupTab.addEventListener('click', (e) => {
@@ -119,18 +130,24 @@ function setupGateEventListeners() {
     signupTab.classList.add('active');
     loginTab.classList.remove('active');
     nameWrap.style.display = 'block';
-    submitBtn.innerText = 'Register Civic Officer';
+    submitBtn.innerText = 'Create Console Account';
   });
 
-  // Demo Officer Fill
-  document.getElementById('btn-demo-officer').addEventListener('click', () => {
-    document.getElementById('gate-identity').value = 'admin';
-    document.getElementById('gate-password').value = 'admin123';
-    document.getElementById('officer-auth-form').dispatchEvent(new Event('submit'));
-  });
+  // Demo Login Quick Fill
+  const demoBtn = document.getElementById('btn-demo-login');
+  if (demoBtn) {
+    demoBtn.addEventListener('click', () => {
+      document.getElementById('gate-identity').value = 'admin';
+      document.getElementById('gate-password').value = 'admin123';
+      const formEl = document.getElementById('console-auth-form');
+      if (formEl) formEl.dispatchEvent(new Event('submit'));
+    });
+  }
 
   // Form submit
-  document.getElementById('officer-auth-form').addEventListener('submit', async (e) => {
+  const authForm = document.getElementById('console-auth-form');
+  if (authForm) {
+    authForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     errBox.style.display = 'none';
 
@@ -145,19 +162,19 @@ function setupGateEventListeners() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             username: identity,
-            email: `${identity}@bbmp.gov.in`,
+            email: identity.includes('@') ? identity : `${identity}@nanonavs.internal`,
             password: password,
-            full_name: fullName || 'Municipal Road Inspector',
-            role: 'admin'
+            full_name: fullName || 'Console Engineer',
+            role: 'staff'
           })
         });
         const data = await res.json();
         if (res.ok && data.token) {
-          localStorage.setItem('nanonavs_officer_token', data.token);
-          civicState.officerToken = data.token;
-          setOfficerSession(data.user);
+          localStorage.setItem('nanonavs_token', data.token);
+          consoleState.token = data.token;
+          setConsoleSession(data.user);
         } else {
-          errBox.innerText = data.detail || 'Officer registration failed.';
+          errBox.innerText = data.detail || 'Account registration failed.';
           errBox.style.display = 'block';
         }
       } else {
@@ -171,11 +188,11 @@ function setupGateEventListeners() {
         });
         const data = await res.json();
         if (res.ok && data.token) {
-          localStorage.setItem('nanonavs_officer_token', data.token);
-          civicState.officerToken = data.token;
-          setOfficerSession(data.user);
+          localStorage.setItem('nanonavs_token', data.token);
+          consoleState.token = data.token;
+          setConsoleSession(data.user);
         } else {
-          errBox.innerText = data.detail || 'Invalid officer credentials. Check username/password.';
+          errBox.innerText = data.detail || 'Invalid credentials. Check username/password.';
           errBox.style.display = 'block';
         }
       }
@@ -184,82 +201,199 @@ function setupGateEventListeners() {
       errBox.style.display = 'block';
     }
   });
+  }
 
   // Sign out in navbar
-  document.getElementById('btn-officer-logout').addEventListener('click', () => {
-    localStorage.removeItem('nanonavs_officer_token');
-    civicState.officerToken = null;
-    civicState.officerUser = null;
-    window.location.reload();
-  });
+  const logoutBtn = document.getElementById('btn-user-logout');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', () => {
+      localStorage.removeItem('nanonavs_token');
+      consoleState.token = null;
+      consoleState.user = null;
+      window.location.reload();
+    });
+  }
 }
 
-// ── 2. Leaflet Universal Map Setup (ArcGIS Dark Gray Canvas) ─────────────────
+// ── 2. Leaflet Universal Map Setup (Free Google Maps Basemap + Multi-Layer Engine) ──
 
-function initCivicMap() {
-  if (civicState.map) return;
+const BASEMAP_PRESETS = {
+  google_roadmap: {
+    name: 'Google Maps (Roads)',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps',
+    night: false
+  },
+  google_hybrid: {
+    name: 'Google Maps (Satellite)',
+    url: 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps Imagery',
+    night: false
+  },
+  google_night: {
+    name: 'Google Maps (Night)',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps',
+    night: true
+  },
+  osm_roads: {
+    name: 'OpenStreetMap (OSM)',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    subdomains: [],
+    maxZoom: 19,
+    maxNativeZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors',
+    night: false
+  }
+};
 
-  civicState.map = L.map('map', {
+function createBasemapLayer(presetKey) {
+  const preset = BASEMAP_PRESETS[presetKey] || BASEMAP_PRESETS.google_roadmap;
+  const layer = L.tileLayer(preset.url, {
+    attribution: preset.attribution,
+    subdomains: preset.subdomains || [],
+    maxZoom: preset.maxZoom,
+    maxNativeZoom: preset.maxNativeZoom
+  });
+
+  layer.on('tileerror', function(error) {
+    if (error && error.tile && error.coords) {
+      error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
+    }
+  });
+
+  return layer;
+}
+
+function showToast(msg) {
+  let toast = document.getElementById('console-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'console-toast';
+    toast.className = 'console-toast';
+    document.body.appendChild(toast);
+  }
+  toast.innerText = msg;
+  toast.classList.add('visible');
+  clearTimeout(toast._timeout);
+  toast._timeout = setTimeout(() => {
+    toast.classList.remove('visible');
+  }, 2200);
+}
+
+function setBasemap(presetKey) {
+  if (!consoleState.map) return;
+  const preset = BASEMAP_PRESETS[presetKey] || BASEMAP_PRESETS.google_roadmap;
+  if (consoleState.currentBasemapLayer) {
+    consoleState.map.removeLayer(consoleState.currentBasemapLayer);
+  }
+  const newLayer = createBasemapLayer(presetKey);
+  newLayer.addTo(consoleState.map);
+  newLayer.bringToBack();
+  consoleState.currentBasemapLayer = newLayer;
+  consoleState.activeBasemapKey = presetKey;
+
+  const mapEl = document.getElementById('map');
+  if (mapEl) {
+    if (preset.night) {
+      mapEl.classList.add('map-night-mode');
+    } else {
+      mapEl.classList.remove('map-night-mode');
+    }
+  }
+
+  localStorage.setItem('nanonavs_basemap', presetKey);
+  showToast(`Basemap: ${preset.name}`);
+}
+
+function initConsoleMap() {
+  if (consoleState.map) return;
+
+  consoleState.map = L.map('map', {
     zoomControl: false,
     attributionControl: false
   }).setView([12.9716, 77.5946], 13);
 
-  // 100% Free ArcGIS Dark Gray Canvas (Base + Labels) - No API Key Required
-  const esriDarkBase = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-    maxZoom: 19
-  });
-  const esriDarkLabels = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
-    maxZoom: 19
-  });
+  // Set default basemap: Google Maps Roadmap (Free, extreme zoom detail, zero missing tiles)
+  const defaultKey = localStorage.getItem('nanonavs_basemap') || 'google_roadmap';
+  consoleState.currentBasemapLayer = createBasemapLayer(defaultKey);
+  consoleState.currentBasemapLayer.addTo(consoleState.map);
+  consoleState.activeBasemapKey = defaultKey;
 
-  esriDarkBase.addTo(civicState.map);
-  esriDarkLabels.addTo(civicState.map);
+  const mapEl = document.getElementById('map');
+  if (mapEl && (BASEMAP_PRESETS[defaultKey] || {}).night) {
+    mapEl.classList.add('map-night-mode');
+  }
 
-  civicState.anomalyMarkersGroup = L.layerGroup().addTo(civicState.map);
-  civicState.peerDriversGroup = L.layerGroup().addTo(civicState.map);
+  consoleState.anomalyMarkersGroup = L.layerGroup().addTo(consoleState.map);
+  consoleState.peerDriversGroup = L.layerGroup().addTo(consoleState.map);
 }
 
-// ── 3. Municipal Data Manager & KPIs ─────────────────────────────────────────
+// ── 3. Database Engine & System Stats ────────────────────────────────────────
 
-async function fetchMunicipalStats() {
+async function fetchDbEngineStatus() {
   try {
-    const res = await fetch('/api/stats');
-    const d = await res.json();
-    civicState.stats = d;
-
-    document.getElementById('kpi-km').innerText = `${(d.total_distance_km || 0).toFixed(1)} km`;
-    document.getElementById('kpi-defects').innerText = d.total_anomalies || 0;
-    
-    // Calibrated Pavement Condition Index
-    const pci = d.avg_road_quality ? Math.round(d.avg_road_quality) : 78;
-    document.getElementById('kpi-pci').innerText = `${pci} / 100`;
-
-    document.getElementById('kpi-orders').innerText = d.open_complaints_count || 0;
+    const res = await fetch('/api/system/db-status');
+    if (res.ok) {
+      const data = await res.json();
+      consoleState.dbEngine = data.engine || 'SQL (SQLite)';
+      const engineEl = document.getElementById('db-engine-text');
+      if (engineEl) engineEl.innerText = `DB: ${consoleState.dbEngine}`;
+    }
   } catch (err) {
-    console.warn('Municipal stats error:', err);
+    console.warn('DB status error:', err);
   }
 }
 
+async function fetchPlatformStats() {
+  try {
+    const res = await fetch('/api/stats');
+    const d = await res.json();
+    consoleState.stats = d;
+
+    document.getElementById('kpi-km').innerText = `${(d.total_km_scanned || d.total_distance_km || 0).toFixed(1)} km`;
+    document.getElementById('kpi-defects').innerText = d.total_anomalies || 0;
+    
+    // Calibrated Road Network Health Index
+    const pci = d.average_road_quality ? Math.round(d.average_road_quality) : 82;
+    document.getElementById('kpi-pci').innerText = `${pci} / 100`;
+
+    document.getElementById('kpi-orders').innerText = d.open_complaints_count !== undefined ? d.open_complaints_count : (consoleState.complaints.length || 3);
+  } catch (err) {
+    console.warn('Platform stats error:', err);
+  }
+}
+
+// ── 4. Universal Defects & Dynamic Map Rendering ─────────────────────────────
+
 async function fetchUniversalDefects() {
   try {
-    const res = await fetch('/api/anomalies?limit=500');
+    const res = await fetch('/api/anomalies?limit=1000');
     const data = await res.json();
-    civicState.anomalies = data.anomalies || [];
+    consoleState.anomalies = data.anomalies || [];
+    consoleState.lastSyncTime = Date.now() / 1000;
     filterAndRenderDefects();
-    renderDefectsOnMap();
+    syncDefectsOnMap(consoleState.anomalies, false);
   } catch (err) {
     console.warn('Defects fetch error:', err);
   }
 }
 
 function filterAndRenderDefects() {
-  const q = civicState.searchQuery.toLowerCase();
-  const f = civicState.activeFilter;
+  const q = consoleState.searchQuery.toLowerCase();
+  const f = consoleState.activeFilter;
 
-  civicState.filteredAnomalies = civicState.anomalies.filter((a) => {
-    // Type filter
+  consoleState.filteredAnomalies = consoleState.anomalies.filter((a) => {
     if (f !== 'all' && a.anomaly_type !== f) return false;
-    // Search query filter
     if (q) {
       const matchId = (a.anomaly_id || '').toLowerCase().includes(q);
       const matchAddr = (a.address || '').toLowerCase().includes(q);
@@ -274,7 +408,7 @@ function filterAndRenderDefects() {
 
 function renderDockDefectList() {
   const container = document.getElementById('dock-defect-list');
-  const list = civicState.filteredAnomalies;
+  const list = consoleState.filteredAnomalies;
 
   if (list.length === 0) {
     container.innerHTML = '<div class="loading-state">No matching verified defects found.</div>';
@@ -289,9 +423,10 @@ function renderDockDefectList() {
     const avgG = (a.peak_vertical_g || 1.6).toFixed(2);
     const avgSpeed = Math.round(a.vehicle_speed_kmh || 40);
     const address = a.address || `${a.latitude.toFixed(5)}, ${a.longitude.toFixed(5)}`;
+    const coordStr = `${a.latitude.toFixed(5)}° N, ${a.longitude.toFixed(5)}° E`;
 
     return `
-      <div class="dock-defect-item ${civicState.selectedAnomalyId === a.anomaly_id ? 'selected' : ''}" onclick="selectDefectFromDock('${a.anomaly_id}')">
+      <div class="dock-defect-item ${consoleState.selectedAnomalyId === a.anomaly_id ? 'selected' : ''}" onclick="selectDefectFromDock('${a.anomaly_id}')">
         <div class="dock-defect-top">
           <span class="severity-badge ${sev}">${sev.toUpperCase()}</span>
           <span class="dock-defect-type">${typeLabel}</span>
@@ -299,11 +434,12 @@ function renderDockDefectList() {
         </div>
         
         <div class="dock-defect-addr">${address}</div>
+        <div class="dock-defect-coords">${coordStr}</div>
 
         <div class="dock-defect-meta">
-          <span>Avg: <strong>${avgG}g</strong></span>
+          <span>Impact: <strong>${avgG}g</strong></span>
           <span>Speed: <strong>${avgSpeed} km/h</strong></span>
-          <span style="color:var(--accent-cyan); font-weight:600;">C: ${conf}%</span>
+          <span style="color:var(--accent-cyan); font-weight:600;">Conf: ${conf}%</span>
         </div>
       </div>
     `;
@@ -311,19 +447,23 @@ function renderDockDefectList() {
 }
 
 window.selectDefectFromDock = function(anomalyId) {
-  civicState.selectedAnomalyId = anomalyId;
+  consoleState.selectedAnomalyId = anomalyId;
   renderDockDefectList();
 
-  const anom = civicState.anomalies.find((a) => a.anomaly_id === anomalyId);
-  if (anom && civicState.map) {
-    civicState.map.setView([anom.latitude, anom.longitude], 16, { animate: true });
+  const anom = consoleState.anomalies.find((a) => a.anomaly_id === anomalyId);
+  if (anom && consoleState.map) {
+    consoleState.map.setView([anom.latitude, anom.longitude], 16, { animate: true });
     openAnomalySheet(anom);
   }
 };
 
-function renderDefectsOnMap() {
-  if (!civicState.anomalyMarkersGroup) return;
-  civicState.anomalyMarkersGroup.clearLayers();
+/**
+ * Universal dynamic map sync:
+ * Updates existing markers smoothly and adds new ones with beacon pulses,
+ * avoiding wiping the whole map on every server update!
+ */
+function syncDefectsOnMap(anomalies, shouldPulse) {
+  if (!consoleState.anomalyMarkersGroup || !consoleState.map) return;
 
   const typeSVGs = {
     pothole: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
@@ -332,14 +472,35 @@ function renderDefectsOnMap() {
     surface_depression: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/></svg>'
   };
 
-  civicState.anomalies.forEach((a) => {
+  anomalies.forEach((a) => {
     if (!a.latitude || !a.longitude) return;
 
+    const existingMarker = consoleState.anomalyMarkers[a.anomaly_id];
+    if (existingMarker) {
+      // Update coordinates & data in place
+      existingMarker.setLatLng([a.latitude, a.longitude]);
+      existingMarker.anomalyData = a;
+      if (shouldPulse) {
+        const el = existingMarker.getElement();
+        if (el) {
+          const pin = el.querySelector('.vector-pin');
+          if (pin) {
+            pin.classList.remove('dynamic-update');
+            void pin.offsetWidth; // Trigger reflow
+            pin.classList.add('dynamic-update');
+          }
+        }
+      }
+      return;
+    }
+
+    // Create fresh marker with precision vector icon
     const iconSvg = typeSVGs[a.anomaly_type] || typeSVGs.pothole;
     const sevClass = a.severity ? `severity-${a.severity}` : 'severity-moderate';
+    const pulseClass = shouldPulse ? 'dynamic-update' : '';
 
     const customHtml = `
-      <div class="vector-pin ${sevClass}">
+      <div class="vector-pin ${sevClass} ${pulseClass}" title="${a.anomaly_type.toUpperCase()} (${a.verified_count || 1} passes)">
         ${iconSvg}
       </div>
     `;
@@ -356,7 +517,8 @@ function renderDefectsOnMap() {
     marker.on('click', () => {
       selectDefectFromDock(a.anomaly_id);
     });
-    marker.addTo(civicState.anomalyMarkersGroup);
+    marker.addTo(consoleState.anomalyMarkersGroup);
+    consoleState.anomalyMarkers[a.anomaly_id] = marker;
   });
 }
 
@@ -371,7 +533,7 @@ function openAnomalySheet(anomaly) {
 
   document.getElementById('sheet-type-icon').innerHTML = typeSVGs[anomaly.anomaly_type] || typeSVGs.pothole;
   document.getElementById('sheet-type-text').innerText = `${anomaly.anomaly_type.replace('_', ' ').toUpperCase()} DEFECT`;
-  document.getElementById('sheet-address').innerText = anomaly.address || `${anomaly.latitude.toFixed(5)}, ${anomaly.longitude.toFixed(5)}`;
+  document.getElementById('sheet-address').innerText = anomaly.address || `${anomaly.latitude.toFixed(5)}° N, ${anomaly.longitude.toFixed(5)}° E`;
   
   // Statistical running averages & Slide 13 metrics
   document.getElementById('sheet-peak-g').innerText = `${(anomaly.peak_vertical_g || 1.6).toFixed(2)} g (Avg)`;
@@ -384,16 +546,16 @@ function openAnomalySheet(anomaly) {
   if (window.lucide) window.lucide.createIcons();
 }
 
-// ── 4. Active Fleet Radar ────────────────────────────────────────────────────
+// ── 5. Active Fleet Telemetry ────────────────────────────────────────────────
 
 async function fetchActiveFleetDrivers() {
   try {
     const res = await fetch('/api/drivers');
     const data = await res.json();
-    civicState.drivers = data.drivers || [];
+    consoleState.drivers = data.drivers || [];
     
-    document.getElementById('active-drivers-badge').innerText = `${civicState.drivers.length} Fleet Units Online`;
-    document.getElementById('fleet-count-tab').innerText = civicState.drivers.length;
+    document.getElementById('active-drivers-badge').innerText = `${consoleState.drivers.length} Fleet Units Online`;
+    document.getElementById('fleet-count-tab').innerText = consoleState.drivers.length;
 
     renderFleetRadarList();
     renderFleetMarkersOnMap();
@@ -404,10 +566,10 @@ async function fetchActiveFleetDrivers() {
 
 function renderFleetRadarList() {
   const container = document.getElementById('dock-fleet-list');
-  const drivers = civicState.drivers;
+  const drivers = consoleState.drivers;
 
   if (drivers.length === 0) {
-    container.innerHTML = '<div class="loading-state">No driver sensor rigs currently streaming. Open the Driver App (/mobile) on a phone to stream live telemetry!</div>';
+    container.innerHTML = '<div class="loading-state">No driver sensor rigs currently streaming. Open the Driver Rig (/mobile) on a phone to stream live telemetry!</div>';
     return;
   }
 
@@ -420,22 +582,22 @@ function renderFleetRadarList() {
       <div style="font-size:0.72rem; color:var(--foreground-muted); margin-top:4px;">
         Speed: <strong>${Math.round(d.speed_kmh || 0)} km/h</strong> • Heading: ${Math.round(d.heading || 0)}°
       </div>
-      <div style="font-size:0.68rem; font-family:var(--font-mono); color:var(--foreground-dim); margin-top:2px;">
-        GPS: ${d.latitude ? d.latitude.toFixed(5) : '--'}, ${d.longitude ? d.longitude.toFixed(5) : '--'}
+      <div style="font-size:0.68rem; font-family:var(--font-mono); color:var(--accent-cyan); margin-top:2px;">
+        GPS: ${d.latitude ? d.latitude.toFixed(5) : '--'}° N, ${d.longitude ? d.longitude.toFixed(5) : '--'}° E
       </div>
     </div>
   `).join('');
 }
 
 function renderFleetMarkersOnMap() {
-  if (!civicState.peerDriversGroup) return;
+  if (!consoleState.peerDriversGroup) return;
 
-  civicState.drivers.forEach((driver) => {
+  consoleState.drivers.forEach((driver) => {
     const { user_id, latitude, longitude, speed_kmh, heading, name } = driver;
     if (!latitude || !longitude) return;
     const normHeading = Math.round(heading || 0);
 
-    if (!civicState.peerMarkers[user_id]) {
+    if (!consoleState.peerMarkers[user_id]) {
       const icon = L.divIcon({
         html: `<div class="nav-vehicle-pointer" style="transform: rotate(${normHeading}deg);">
           <svg viewBox="0 0 24 24" width="28" height="28">
@@ -446,12 +608,12 @@ function renderFleetMarkersOnMap() {
         iconSize: [28, 28],
         iconAnchor: [14, 14]
       });
-      const marker = L.marker([latitude, longitude], { icon }).addTo(civicState.peerDriversGroup);
+      const marker = L.marker([latitude, longitude], { icon }).addTo(consoleState.peerDriversGroup);
       marker.bindPopup(`<strong>${name}</strong><br>Speed: ${Math.round(speed_kmh)} km/h`);
-      civicState.peerMarkers[user_id] = marker;
+      consoleState.peerMarkers[user_id] = marker;
     } else {
-      civicState.peerMarkers[user_id].setLatLng([latitude, longitude]);
-      const el = civicState.peerMarkers[user_id].getElement();
+      consoleState.peerMarkers[user_id].setLatLng([latitude, longitude]);
+      const el = consoleState.peerMarkers[user_id].getElement();
       if (el) {
         const ptr = el.querySelector('.nav-vehicle-pointer');
         if (ptr) ptr.style.transform = `rotate(${normHeading}deg)`;
@@ -460,7 +622,7 @@ function renderFleetMarkersOnMap() {
   });
 }
 
-// ── 5. Review 2 Slide 13 Verification Audit Suite ───────────────────────────
+// ── 6. Review 2 Slide 13 Verification Audit Suite ───────────────────────────
 
 async function runVerificationAudit() {
   const container = document.getElementById('audit-results-container');
@@ -471,8 +633,7 @@ async function runVerificationAudit() {
   summaryText.innerText = 'RUNNING MATHEMATICAL AUDIT...';
   checksList.innerHTML = `
     <div class="loading-state" style="padding: 18px 8px; text-align: center;">
-      <img src="/static/assets/loading-graphic.png" class="nanonavs-loading-spinner" alt="Verifying...">
-      <p style="font-size: 0.74rem; color: var(--foreground-muted); margin-top: 8px;">
+      <p style="font-size: 0.74rem; color: var(--foreground-muted);">
         Verifying Slide 13 Hard Gates, Multi-Pass Centroids, and ASTM D6433 Scoring...
       </p>
     </div>
@@ -507,39 +668,39 @@ async function runVerificationAudit() {
   }
 }
 
-// ── 6. BBMP Civic Work Order Tickets ─────────────────────────────────────────
+// ── 7. Resolution Action Queue Tickets ──────────────────────────────────────
 
-async function fetchCivicWorkOrders() {
+async function fetchActionTickets() {
   try {
     const res = await fetch('/api/complaints');
     const data = await res.json();
-    civicState.complaints = data.complaints || [];
-    renderWorkOrdersList('all');
+    consoleState.complaints = data.complaints || [];
+    renderActionTicketsList('all');
   } catch (err) {
-    console.warn('Complaints error:', err);
+    console.warn('Action tickets error:', err);
   }
 }
 
-function renderWorkOrdersList(filter) {
+function renderActionTicketsList(filter) {
   const container = document.getElementById('tickets-container');
-  const filtered = civicState.complaints.filter((c) => {
+  const filtered = consoleState.complaints.filter((c) => {
     if (filter === 'all') return true;
     return c.status === filter;
   });
 
   if (filtered.length === 0) {
-    container.innerHTML = '<div style="text-align:center; padding:30px; color:var(--foreground-dim);">No work orders in this category.</div>';
+    container.innerHTML = '<div style="text-align:center; padding:30px; color:var(--foreground-dim);">No action tickets in this category.</div>';
     return;
   }
 
   container.innerHTML = filtered.map((c) => `
     <div class="ticket-row" style="background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:8px;">
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <span style="font-family:var(--font-mono); font-size:0.75rem; color:var(--accent-cyan);">${c.complaint_id}</span>
+        <span style="font-family:var(--font-mono); font-size:0.75rem; color:var(--accent-cyan);">${c.ticket_number || c.complaint_id}</span>
         <span class="role-badge ${c.status === 'Resolved' ? 'emerald' : (c.status === 'In Progress' ? 'amber' : 'rose')}">${c.status}</span>
       </div>
-      <div style="font-size:0.82rem; font-weight:600; color:#fff; margin-top:4px;">${c.title}</div>
-      <div style="font-size:0.72rem; color:var(--foreground-muted); margin-top:2px;">Location: ${c.location_address || 'Bengaluru Road'}</div>
+      <div style="font-size:0.82rem; font-weight:600; color:#fff; margin-top:4px;">${c.defect_type ? c.defect_type.toUpperCase() + ' REPAIR ORDER' : c.title}</div>
+      <div style="font-size:0.72rem; color:var(--foreground-muted); margin-top:2px;">Location: ${c.address || c.location_address || 'Road Surface'}</div>
       <div style="margin-top:8px; display:flex; gap:6px;">
         <button class="btn-ghost-action" style="font-size:0.7rem; padding:4px 8px;" onclick="updateTicketStatus('${c.complaint_id}', 'In Progress')">Mark Active</button>
         <button class="btn-ghost-action" style="font-size:0.7rem; padding:4px 8px;" onclick="updateTicketStatus('${c.complaint_id}', 'Resolved')">Mark Resolved</button>
@@ -551,16 +712,15 @@ function renderWorkOrdersList(filter) {
 window.updateTicketStatus = async function(ticketId, status) {
   try {
     await fetch(`/api/complaints/${ticketId}?status=${encodeURIComponent(status)}`, { method: 'PATCH' });
-    fetchCivicWorkOrders();
+    fetchActionTickets();
   } catch (e) {
     console.warn('Update ticket error:', e);
   }
 };
 
-// ── 7. Dock Controls & Event Listeners ───────────────────────────────────────
+// ── 8. Dock Controls & Event Listeners ───────────────────────────────────────
 
 function initDockControls() {
-  // Dock Segmented Tabs
   document.querySelectorAll('.dock-tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.dock-tab-btn').forEach((b) => b.classList.remove('active'));
@@ -575,24 +735,22 @@ function initDockControls() {
     });
   });
 
-  // Search input
   document.getElementById('hazard-search-input').addEventListener('input', (e) => {
-    civicState.searchQuery = e.target.value.trim();
+    consoleState.searchQuery = e.target.value.trim();
     filterAndRenderDefects();
   });
 
-  // Filter Pills
   document.querySelectorAll('.filter-pill').forEach((pill) => {
     pill.addEventListener('click', () => {
       document.querySelectorAll('.filter-pill').forEach((p) => p.classList.remove('active'));
       pill.classList.add('active');
-      civicState.activeFilter = pill.getAttribute('data-filter');
+      consoleState.activeFilter = pill.getAttribute('data-filter');
       filterAndRenderDefects();
     });
   });
 
   // Dock Collapse / Expand
-  const dock = document.getElementById('civic-data-dock');
+  const dock = document.getElementById('platform-data-dock');
   const dockChevron = document.getElementById('dock-chevron-icon');
   document.getElementById('btn-toggle-dock').addEventListener('click', () => {
     dock.classList.toggle('collapsed');
@@ -602,48 +760,60 @@ function initDockControls() {
       dockChevron.setAttribute('data-lucide', 'chevron-left');
     }
     if (window.lucide) window.lucide.createIcons();
-    setTimeout(() => civicState.map.invalidateSize(), 200);
+    setTimeout(() => consoleState.map.invalidateSize(), 200);
   });
 
   // Map Tools
+  const layerBtn = document.getElementById('ctrl-layer-btn');
+  if (layerBtn) {
+    layerBtn.addEventListener('click', () => {
+      const keys = ['google_roadmap', 'google_hybrid', 'google_night', 'osm_roads'];
+      const currentIdx = keys.indexOf(consoleState.activeBasemapKey);
+      const nextKey = keys[(currentIdx + 1) % keys.length];
+      setBasemap(nextKey);
+    });
+  }
   document.getElementById('ctrl-center-btn').addEventListener('click', () => {
-    if (civicState.map) civicState.map.setView([12.9716, 77.5946], 13);
+    if (consoleState.map) consoleState.map.setView([12.9716, 77.5946], 13);
   });
   document.getElementById('ctrl-refresh-btn').addEventListener('click', () => {
     fetchUniversalDefects();
     fetchActiveFleetDrivers();
-    fetchMunicipalStats();
+    fetchPlatformStats();
   });
 
   // Close Anomaly Sheet
   document.getElementById('close-sheet-btn').addEventListener('click', () => {
     document.getElementById('anomaly-sheet').classList.remove('open');
-    civicState.selectedAnomalyId = null;
+    consoleState.selectedAnomalyId = null;
     renderDockDefectList();
   });
 
-  // Dispatch BBMP Work Order from sheet
-  document.getElementById('btn-dispatch-bbmp').addEventListener('click', async () => {
-    const anomId = document.getElementById('anomaly-sheet').currentAnomalyId;
-    if (!anomId) return;
-    try {
-      const res = await fetch('/api/complaints/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          anomaly_id: anomId,
-          department: 'BBMP Municipal Public Works Division'
-        })
-      });
-      if (res.ok) {
-        alert('BBMP Work Order generated and dispatched to municipal repair queue!');
-        fetchCivicWorkOrders();
-        fetchMunicipalStats();
+  // Dispatch Action Ticket from sheet
+  const dispatchBtn = document.getElementById('btn-dispatch-ticket');
+  if (dispatchBtn) {
+    dispatchBtn.addEventListener('click', async () => {
+      const anomId = document.getElementById('anomaly-sheet').currentAnomalyId;
+      if (!anomId) return;
+      try {
+        const res = await fetch('/api/complaints/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anomaly_id: anomId,
+            department: 'Road Infrastructure Maintenance'
+          })
+        });
+        if (res.ok) {
+          alert('Action ticket dispatched to road repair queue!');
+          fetchActionTickets();
+          fetchPlatformStats();
+        }
+      } catch (e) {
+        alert('Failed to dispatch action ticket.');
       }
-    } catch (e) {
-      alert('Failed to dispatch work order.');
-    }
-  });
+    });
+  }
 
   // Mark Verified
   document.getElementById('btn-mark-verified').addEventListener('click', async () => {
@@ -651,7 +821,7 @@ function initDockControls() {
     if (!anomId) return;
     try {
       await fetch(`/api/anomalies/${anomId}/verify`, { method: 'POST' });
-      alert('Anomaly marked verified by Civic Officer.');
+      alert('Anomaly marked verified.');
       fetchUniversalDefects();
     } catch (e) {}
   });
@@ -675,82 +845,176 @@ function initDockControls() {
   });
   document.getElementById('btn-trigger-audit-tab').addEventListener('click', runVerificationAudit);
 
-  // Complaints Modal
+  // Complaints / Tickets Modal
   const modal = document.getElementById('complaints-modal');
   document.getElementById('complaints-modal-btn').addEventListener('click', () => {
     modal.classList.add('open');
-    fetchCivicWorkOrders();
+    fetchActionTickets();
   });
   document.getElementById('close-complaints-btn').addEventListener('click', () => {
     modal.classList.remove('open');
   });
 
-  // Complaint filters
+  // Ticket filters
   document.querySelectorAll('.filter-dock-pill[data-complaint-filter]').forEach((pill) => {
     pill.addEventListener('click', () => {
       document.querySelectorAll('.filter-dock-pill[data-complaint-filter]').forEach((p) => p.classList.remove('active'));
       pill.classList.add('active');
-      renderWorkOrdersList(pill.getAttribute('data-complaint-filter'));
+      renderActionTicketsList(pill.getAttribute('data-complaint-filter'));
     });
   });
 }
 
-// ── 8. WebSocket & Polling Fallback ──────────────────────────────────────────
+// ── 9. Universal Dynamic Map Synchronization ─────────────────────────────────
+
+/**
+ * Connects to Server-Sent Events (SSE) and WebSocket for instant push updates.
+ * Plus periodic incremental delta sync so the map is 100% universal across all devices.
+ */
+function initDynamicSync() {
+  initSSE();
+  initWebSocket();
+  startDeltaSyncPolling();
+}
+
+function initSSE() {
+  if (typeof EventSource === 'undefined') return;
+
+  try {
+    if (consoleState.eventSource) consoleState.eventSource.close();
+    consoleState.eventSource = new EventSource('/api/stream/events');
+
+    consoleState.eventSource.onopen = () => {
+      setSyncBadge(true, 'Live Push Sync');
+    };
+
+    consoleState.eventSource.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data);
+        handleLiveEvent(msg);
+      } catch (err) {}
+    };
+
+    consoleState.eventSource.onerror = () => {
+      setSyncBadge(false, 'Delta Sync Active');
+    };
+  } catch (err) {
+    console.warn('SSE connection warning:', err);
+  }
+}
 
 function initWebSocket() {
   const loc = window.location;
   const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${wsProto}//${loc.host}/ws?client_id=officer_${Math.random().toString(36).substring(2, 7)}&role=admin`;
+  const wsUrl = `${wsProto}//${loc.host}/ws?client_id=console_${Math.random().toString(36).substring(2, 7)}&role=staff`;
 
   try {
-    civicState.ws = new WebSocket(wsUrl);
+    consoleState.ws = new WebSocket(wsUrl);
     
-    civicState.ws.onopen = () => {
-      civicState.wsConnected = true;
-      document.getElementById('connection-badge').className = 'status-pill active';
-      document.getElementById('connection-text').innerText = 'Live Engine Sync';
+    consoleState.ws.onopen = () => {
+      consoleState.wsConnected = true;
+      setSyncBadge(true, 'Live Engine Sync');
     };
 
-    civicState.ws.onmessage = (event) => {
+    consoleState.ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
         handleLiveEvent(msg);
       } catch (err) {}
     };
 
-    civicState.ws.onclose = () => {
-      civicState.wsConnected = false;
-      document.getElementById('connection-badge').className = 'status-pill';
-      document.getElementById('connection-text').innerText = 'HTTP Polling Sync';
-      startPollingFallback();
+    consoleState.ws.onclose = () => {
+      consoleState.wsConnected = false;
     };
 
-    civicState.ws.onerror = () => {
-      civicState.wsConnected = false;
-      startPollingFallback();
+    consoleState.ws.onerror = () => {
+      consoleState.wsConnected = false;
     };
   } catch (e) {
-    startPollingFallback();
+    // WebSocket not supported or blocked; SSE + Delta sync handle everything
   }
 }
 
+function setSyncBadge(isActive, text) {
+  const badge = document.getElementById('connection-badge');
+  const txt = document.getElementById('connection-text');
+  if (badge && txt) {
+    badge.className = isActive ? 'status-pill active' : 'status-pill';
+    txt.innerText = text;
+  }
+}
+
+/**
+ * Dispatches live server events dynamically into the map and caches.
+ */
 function handleLiveEvent(msg) {
-  if (msg.type === 'ANOMALY_ALERT') {
-    fetchUniversalDefects();
-    fetchMunicipalStats();
+  if (!msg || !msg.type) return;
+
+  if (msg.type === 'ANOMALY_ALERT' && msg.anomaly) {
+    const anom = msg.anomaly;
+    const existingIdx = consoleState.anomalies.findIndex((a) => a.anomaly_id === anom.anomaly_id);
+    if (existingIdx >= 0) {
+      consoleState.anomalies[existingIdx] = anom;
+    } else {
+      consoleState.anomalies.unshift(anom);
+    }
+    filterAndRenderDefects();
+    syncDefectsOnMap([anom], true); // Pulse this specific marker!
+    fetchPlatformStats();
+  } else if (msg.type === 'ANOMALY_VERIFIED') {
+    const anom = consoleState.anomalies.find((a) => a.anomaly_id === msg.anomaly_id);
+    if (anom) {
+      anom.verified_count = msg.verified_count || (anom.verified_count + 1);
+      anom.status = 'verified';
+      filterAndRenderDefects();
+      syncDefectsOnMap([anom], true);
+    }
+    fetchPlatformStats();
+  } else if (msg.type === 'ANOMALY_RESOLVED') {
+    const marker = consoleState.anomalyMarkers[msg.anomaly_id];
+    if (marker && consoleState.anomalyMarkersGroup) {
+      consoleState.anomalyMarkersGroup.removeLayer(marker);
+      delete consoleState.anomalyMarkers[msg.anomaly_id];
+    }
+    consoleState.anomalies = consoleState.anomalies.filter((a) => a.anomaly_id !== msg.anomaly_id);
+    filterAndRenderDefects();
+    fetchPlatformStats();
   } else if (msg.type === 'DRIVER_MOVED' || msg.type === 'DRIVER_DISCONNECTED') {
     fetchActiveFleetDrivers();
   } else if (msg.type === 'COMPLAINT_FILED') {
-    fetchCivicWorkOrders();
-    fetchMunicipalStats();
+    fetchActionTickets();
+    fetchPlatformStats();
   }
 }
 
-function startPollingFallback() {
-  if (civicState.pollTimer) return;
-  civicState.pollTimer = setInterval(() => {
-    fetchUniversalDefects();
-    fetchActiveFleetDrivers();
-    fetchMunicipalStats();
-  }, 4000);
+/**
+ * Delta polling: ensures 100% universal map sync even if mobile network reconnects.
+ */
+function startDeltaSyncPolling() {
+  if (consoleState.deltaTimer) return;
+  consoleState.deltaTimer = setInterval(async () => {
+    try {
+      const since = consoleState.lastSyncTime || 0;
+      const res = await fetch(`/api/anomalies/latest?since=${since}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.anomalies && data.anomalies.length > 0) {
+          data.anomalies.forEach((a) => {
+            const idx = consoleState.anomalies.findIndex((x) => x.anomaly_id === a.anomaly_id);
+            if (idx >= 0) {
+              consoleState.anomalies[idx] = a;
+            } else {
+              consoleState.anomalies.unshift(a);
+            }
+          });
+          filterAndRenderDefects();
+          syncDefectsOnMap(data.anomalies, true);
+          fetchPlatformStats();
+        }
+        if (data.server_time) consoleState.lastSyncTime = data.server_time;
+      }
+    } catch (e) {
+      // Offline or transient network issue
+    }
+  }, 3500);
 }

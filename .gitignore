@@ -1,0 +1,9 @@
+.env
+,env
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+.expo/
+dist/
+nanonavs.db

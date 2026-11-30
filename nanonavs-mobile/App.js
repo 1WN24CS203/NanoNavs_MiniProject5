@@ -507,7 +507,7 @@ export default function App() {
               <Text style={styles.profileName}>{user.full_name}</Text>
               <Text style={styles.profileEmail}>{user.email || 'guest@nanonavs.com'}</Text>
               <View style={styles.roleTag}>
-                <Text style={styles.roleTagText}>{user.role === 'admin' ? 'Civic Officer' : 'Verified Driver'}</Text>
+                <Text style={styles.roleTagText}>{(user.role === 'admin' || user.role === 'staff') ? 'Platform Team' : 'Verified Driver'}</Text>
               </View>
             </View>
 

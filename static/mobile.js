@@ -55,7 +55,10 @@ const mobileState = {
   fullMap: null,
   miniMarker: null,
   fullMarker: null,
-  anomalyMarkersGroup: null
+  anomalyMarkersGroup: null,
+  activeBasemap: 'google_roadmap',
+  miniMapLayer: null,
+  fullMapLayer: null
 };
 
 // ── Initialization ───────────────────────────────────────────────────────────
@@ -128,7 +131,7 @@ function updateUserUI() {
   document.getElementById('profile-km-val').innerText = (u.km_driven || 0).toFixed(1);
   document.getElementById('profile-anom-val').innerText = u.anomalies_reported || 0;
   document.getElementById('profile-points-val').innerText = u.points_balance;
-  document.getElementById('profile-role-badge').innerText = u.role === 'admin' ? 'Civic Officer' : 'Verified Driver';
+  document.getElementById('profile-role-badge').innerText = (u.role === 'admin' || u.role === 'staff') ? 'Platform Team' : 'Verified Driver';
 }
 
 // ── Tabbed Viewport Navigation ───────────────────────────────────────────────
@@ -178,9 +181,111 @@ function initNavigationTabs() {
 
 // ── Leaflet Maps Setup (ArcGIS Dark Gray Canvas - 100% Free) ─────────────────
 
+// ── Mobile Google Maps & Multi-Layer Engine ──────────────────────────────────
+
+const MOBILE_BASEMAPS = {
+  google_roadmap: {
+    name: 'Google Maps (Roads)',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps',
+    night: false
+  },
+  google_hybrid: {
+    name: 'Google Maps (Satellite)',
+    url: 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps Imagery',
+    night: false
+  },
+  google_night: {
+    name: 'Google Maps (Night)',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    subdomains: ['0', '1', '2', '3'],
+    maxZoom: 22,
+    maxNativeZoom: 21,
+    attribution: '&copy; Google Maps',
+    night: true
+  },
+  osm_roads: {
+    name: 'OpenStreetMap (OSM)',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    subdomains: [],
+    maxZoom: 19,
+    maxNativeZoom: 19,
+    attribution: '&copy; OpenStreetMap',
+    night: false
+  }
+};
+
+function createMobileTileLayer(presetKey) {
+  const cfg = MOBILE_BASEMAPS[presetKey] || MOBILE_BASEMAPS.google_roadmap;
+  const layer = L.tileLayer(cfg.url, {
+    attribution: cfg.attribution,
+    subdomains: cfg.subdomains,
+    maxZoom: cfg.maxZoom,
+    maxNativeZoom: cfg.maxNativeZoom
+  });
+  layer.on('tileerror', function(error) {
+    if (error && error.tile && error.coords) {
+      error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
+    }
+  });
+  return layer;
+}
+
+function showMobileToast(msg) {
+  let toast = document.getElementById('mobile-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'mobile-toast';
+    toast.className = 'console-toast';
+    document.body.appendChild(toast);
+  }
+  toast.innerText = msg;
+  toast.classList.add('visible');
+  clearTimeout(toast._timeout);
+  toast._timeout = setTimeout(() => {
+    toast.classList.remove('visible');
+  }, 2200);
+}
+
+function setMobileBasemap(presetKey) {
+  const cfg = MOBILE_BASEMAPS[presetKey] || MOBILE_BASEMAPS.google_roadmap;
+  if (mobileState.fullMap && mobileState.fullMapLayer) {
+    mobileState.fullMap.removeLayer(mobileState.fullMapLayer);
+    mobileState.fullMapLayer = createMobileTileLayer(presetKey);
+    mobileState.fullMapLayer.addTo(mobileState.fullMap);
+    mobileState.fullMapLayer.bringToBack();
+  }
+  if (mobileState.miniMap && mobileState.miniMapLayer) {
+    mobileState.miniMap.removeLayer(mobileState.miniMapLayer);
+    mobileState.miniMapLayer = createMobileTileLayer(presetKey);
+    mobileState.miniMapLayer.addTo(mobileState.miniMap);
+    mobileState.miniMapLayer.bringToBack();
+  }
+  
+  const miniEl = document.getElementById('mobile-mini-map');
+  const fullEl = document.getElementById('mobile-full-map');
+  [miniEl, fullEl].forEach((el) => {
+    if (el) {
+      if (cfg.night) el.classList.add('map-night-mode');
+      else el.classList.remove('map-night-mode');
+    }
+  });
+
+  mobileState.activeBasemap = presetKey;
+  localStorage.setItem('nanonavs_mobile_basemap', presetKey);
+  showMobileToast(`Basemap: ${cfg.name}`);
+}
+
 function initMobileMaps() {
-  const esriDarkUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
-  const esriRefUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
+  const defaultKey = localStorage.getItem('nanonavs_mobile_basemap') || 'google_roadmap';
+  mobileState.activeBasemap = defaultKey;
 
   // 1. Cockpit Mini-Map
   mobileState.miniMap = L.map('mobile-mini-map', {
@@ -192,8 +297,7 @@ function initMobileMaps() {
     doubleClickZoom: false
   }).setView([12.9716, 77.5946], 15);
 
-  L.tileLayer(esriDarkUrl, { maxZoom: 19 }).addTo(mobileState.miniMap);
-  L.tileLayer(esriRefUrl, { maxZoom: 19 }).addTo(mobileState.miniMap);
+  mobileState.miniMapLayer = createMobileTileLayer(defaultKey).addTo(mobileState.miniMap);
 
   // 2. Full Universal Map Tab
   mobileState.fullMap = L.map('mobile-full-map', {
@@ -201,8 +305,7 @@ function initMobileMaps() {
     attributionControl: false
   }).setView([12.9716, 77.5946], 14);
 
-  L.tileLayer(esriDarkUrl, { maxZoom: 19 }).addTo(mobileState.fullMap);
-  L.tileLayer(esriRefUrl, { maxZoom: 19 }).addTo(mobileState.fullMap);
+  mobileState.fullMapLayer = createMobileTileLayer(defaultKey).addTo(mobileState.fullMap);
 
   mobileState.anomalyMarkersGroup = L.layerGroup().addTo(mobileState.fullMap);
 
@@ -961,6 +1064,17 @@ function initActionListeners() {
     loadMyRedeemedVouchers();
   });
 
+  // Basemap Toggle button
+  const mobileBasemapBtn = document.getElementById('btn-mobile-basemap');
+  if (mobileBasemapBtn) {
+    mobileBasemapBtn.addEventListener('click', () => {
+      const keys = ['google_roadmap', 'google_hybrid', 'google_night', 'osm_roads'];
+      const curIdx = keys.indexOf(mobileState.activeBasemap);
+      const nextKey = keys[(curIdx + 1) % keys.length];
+      setMobileBasemap(nextKey);
+    });
+  }
+
   // Re-center Map button
   document.getElementById('btn-map-recenter').addEventListener('click', () => {
     if (mobileState.fullMap) {
@@ -971,7 +1085,7 @@ function initActionListeners() {
   // Refresh Hazards
   document.getElementById('btn-map-refresh').addEventListener('click', fetchUniversalHazards);
 
-  // Switch to Desktop Civic Command Center
+  // Switch to Desktop Platform Console
   document.getElementById('btn-desktop-switch').addEventListener('click', () => {
     window.location.href = '/?view=desktop';
   });

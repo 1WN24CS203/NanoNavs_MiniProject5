@@ -12,7 +12,7 @@
       "dest": "api/index.py"
     },
     {
-      "src": "/(civic|admin|pc)",
+      "src": "/(console|admin|pc|civic)",
       "dest": "api/index.py"
     },
     {

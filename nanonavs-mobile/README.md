@@ -1,0 +1,63 @@
+# NanoNavs Mobile Driver Rig — Expo React Native App
+
+Standalone, downloadable cross-platform smartphone app built with **Expo & React Native** for the **NanoNavs Road Intelligence** network.
+
+---
+
+## 📱 Quick Start on Your Physical Phone (Expo Go)
+
+You can launch and test this app on your physical iPhone or Android smartphone in **10 seconds** without compiling:
+
+1. **Install Expo Go** on your smartphone:
+   - [Android (Google Play Store)](https://play.google.com/store/apps/details?id=host.exp.exponent)
+   - [iOS (Apple App Store)](https://apps.apple.com/app/expo-go/id982107779)
+2. In this folder (`nanonavs-mobile`), start the Expo development server:
+   ```bash
+   cd nanonavs-mobile
+   npx expo start
+   ```
+3. A QR code will appear in your terminal.
+   - **Android**: Scan the QR code inside the **Expo Go** app.
+   - **iOS**: Scan the QR code using your default **iPhone Camera app**, then tap "Open in Expo Go".
+
+---
+
+## 📦 How to Build a Downloadable Android Standalone APK
+
+To generate a standalone `.apk` file that anyone can download and install directly on Android phones (without Expo Go):
+
+1. **Install EAS CLI**:
+   ```bash
+   npm install -g eas-cli
+   ```
+2. **Log into Expo** (free account):
+   ```bash
+   eas login
+   ```
+3. **Trigger Standalone APK Build**:
+   ```bash
+   eas build -p android --profile preview
+   ```
+4. Expo Application Services (EAS) will compile the APK in the cloud and provide a direct **download link to your `.apk` file**. Transfer this file to any Android phone or distribute it to drivers!
+
+---
+
+## ⚙️ Connecting to Your NanoNavs Server
+
+In the app, navigate to **Settings** (⚙️ bottom tab):
+- **Cloud Vercel Backend**: `https://nanonavs.vercel.app` (Default)
+- **Local PC Workstation**: `http://<YOUR_LAN_IP>:8000` (e.g. `http://10.110.204.220:8000`)
+
+---
+
+## 🎁 Single-Digit Rewards Architecture
+
+- **Welcome Bonus**: +5 NanoPoints upon sign up or continuing as guest.
+- **Driving Contribution**: +1 NanoPoint per kilometer recorded.
+- **Road Hazard Flagging**: +2 NanoPoints per confirmed road defect.
+- **Voucher Store**:
+  - `₹50 Off Coffee / Brew`: **2 pts**
+  - `₹50 FASTag Highway Toll`: **3 pts**
+  - `Free 4-Wheel Tyre Alignment`: **3 pts**
+  - `₹100 Fuel Cashback Voucher`: **5 pts**
+  - `₹200 Full Vehicle Spa Wash`: **7 pts**

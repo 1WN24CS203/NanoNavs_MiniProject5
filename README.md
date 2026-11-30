@@ -1,315 +1,130 @@
-# NanoNavs Road Intelligence
+# open-source-ai
 
-> An autonomous AI agent that detects, classifies, and reports road surface anomalies (potholes, cracks, speed bumps, debris) using multi-sensor fusion with optional Gemini AI-enhanced incident narratives.
+> **Build it. Document it. Open-source it.**
 
----
-
-## Overview
-
-### Problem Statement & Intended Users
-- **Problem**: Urban road infrastructure deteriorates continuously, but manual inspection is slow, expensive, and inconsistent. Potholes, cracks, and surface depressions cause vehicle damage, accidents, and commuter delays — especially in rapidly growing cities like Bengaluru where road maintenance cannot keep pace with traffic growth.
-- **Intended Users**: Platform data engineers, fleet operators, fleet operators, ride-sharing companies, and civic-tech developers building smart-city applications.
-
-### Key Features
-- **Full-Fledged Mobile Smartphone App (PWA)**: Runs directly on any iOS or Android phone with "Add to Home Screen" support, native full-screen HUD, and touch-optimized navigation controls.
-- **Universal Real-Time Map**: Global Leaflet & OpenStreetMap interactive map synced over WebSockets. Road anomalies and active drivers are visible live to all connected users worldwide in real time.
-- **Unrestricted Worldwide Routing**: Pick any Start and Destination anywhere on Earth by tapping the map, using GPS ("Use My Current Location"), or searching any global landmark. True road paths computed via OSRM.
-- **Multi-Sensor Fusion & Phone-Handling Guard**: Samples 3-axis Accelerometer, Gyroscope angular rate, and Microphone audio. Rejects false-positive potholes caused by phone lifting, dropping, or handling.
-- **Background Execution & Persistence**:
-  - `Screen Wake Lock API` keeps the mobile display on and prevents device sleep during navigation.
-  - Dedicated background `Web Worker` (`sensor-worker.js`) buffers and filters high-rate sensor streams without UI throttling.
-  - `Background Audio Keep-Alive` prevents iOS Safari and Android Chrome from suspending background location tracking.
-  - Automatic `beforeunload` beacon finalizes trip data upon exit.
-- **Trip Lifecycle Management**: Data reading activates only when the trip starts and safely halts when ended or closed, computing a comprehensive Road Quality Score (0–100) and optional Gemini AI summary report.
-- **Virtual Driving Simulator**: Built-in test simulator that can drive any custom route worldwide with configurable speed and anomaly injection for desktop testing.
-- **Persistent Crowdsourced Database**: SQLite backend (`nanonavs.db`) with 25-meter spatial deduplication and multi-driver verification.
+A community-driven collection of practical, documented, and open-source AI agents and developer tools, built with diverse frameworks and technologies.
 
 ---
 
-## Technical Stack
+## Introduction
 
-- **Language & Runtime**: Python 3.10+
-- **Agent Core**: Custom deterministic signal-processing engine (no external ML framework required)
-- **AI Enhancement**: Google Gemini 2.5 Flash via `google-genai` SDK (optional — agent works fully without it)
-- **Dashboard**: Streamlit
-- **Data Processing**: Pandas, NumPy
-- **Testing**: pytest
-- **Configuration**: python-dotenv
+As AI systems evolve from single prompt-response interactions to multi-step reasoning, tool-using agents, and specialized developer utilities, the need for transparent, reproducible, and practical open-source implementations has never been greater.
+
+`open-source-ai` is a collaborative monorepo curated to showcase working, well-documented AI projects. The goal is to provide developers, researchers, and builders with a shared catalog of real-world patterns—ranging from autonomous task agents to Model Context Protocol (MCP) servers and evaluation harnesses.
+
+This repository is designed to be accessible, framework-agnostic, and easy to navigate whether you are looking for reference implementations or contributing your own creation.
 
 ---
 
-## Architecture & Data Flow
+## Acceptable Project Categories
+
+We welcome practical, working AI contributions across a variety of categories. These categories are illustrative rather than rigid constraints:
+
+- **AI Agents**: Autonomous, semi-autonomous, or task-oriented agents, conversational assistants, and multi-agent coordination systems.
+- **Model Context Protocol (MCP) Servers & Integrations**: Servers providing structured context, tools, and prompts to models from databases, filesystems, developer tools, or web services.
+- **AI Developer Utilities**: Command-line interfaces, prompt helpers, token trackers, context formatters, and workflow automations.
+- **AI-Powered Workflows & Automation**: Specialized pipelines for code generation, documentation review, PR triage, research synthesis, or data transformation.
+- **Evaluation, Testing & Safety Utilities**: Tools and harnesses to measure model accuracy, benchmark latency and cost, detect hallucinations, or test tool calls.
+- **Other Practical AI Tooling**: Reusable libraries, adapters, and connectors that help developers build AI applications.
+
+---
+
+## Technology Flexibility
+
+This repository is **completely framework-agnostic and language-neutral**. Contributors are encouraged to select the stack best suited to their problem domain.
+
+Accepted technologies and ecosystems include, but are not limited to:
+- **Google Agent Development Kit (ADK)**
+- **OpenAI Agents SDK**
+- **LangGraph & LangChain**
+- **CrewAI**
+- **Model Context Protocol (MCP)**
+- **Python or TypeScript / JavaScript AI runtimes**
+- **Go, Rust, or other systems languages**
+- **Local / open-weights model runtimes** (e.g., Ollama, vLLM, llama.cpp)
+- **Hosted model APIs** (e.g., Gemini, OpenAI, Anthropic, Mistral)
+
+No single cloud provider, framework, or model vendor is mandated.
+
+---
+
+## Repository Structure
+
+The repository is organized into distinct directories to keep projects isolated, modular, and easy to maintain:
 
 ```
-[Vehicle Sensors]          [Synthetic Data Generator]
-  (Accelerometer,     OR     (sensor_data.py)
-   GPS, Microphone)              |
-        |                        |
-        v                        v
-  ┌─────────────────────────────────────┐
-  │        SensorFrame Stream           │
-  │  (models.py — GPS, Accel, Audio)    │
-  └──────────────┬──────────────────────┘
-                 │
-                 v
-  ┌─────────────────────────────────────┐
-  │      Anomaly Detector               │
-  │  (detector.py)                      │
-  │  • Sliding-window analysis          │
-  │  • Threshold-based classification   │
-  │  • Acoustic fusion boost            │
-  │  • Speed-adjusted sensitivity       │
-  │  • Cooldown de-duplication          │
-  └──────────────┬──────────────────────┘
-                 │
-                 v
-  ┌─────────────────────────────────────┐
-  │      Report Generator               │
-  │  (report_generator.py)              │
-  │  • Road Quality Score (0–100)       │
-  │  • Severity distribution            │
-  │  • Deterministic summary            │
-  │  • Optional Gemini AI narrative     │
-  └──────────────┬──────────────────────┘
-                 │
-        ┌────────┴────────┐
-        v                 v
-  [CLI Output]     [Streamlit Dashboard]
-  (main.py)        (app.py)
-   • Terminal        • Sensor charts
-     report          • Anomaly map
-   • JSON export     • Detection table
-   • CSV analysis    • Downloadable reports
+open-source-ai/
+├── README.md               # Repository overview, philosophy, and index
+├── CONTRIBUTING.md         # Detailed 12-step contributor guide and standards
+├── .gitignore              # Repository-wide ignores for secrets, virtual environments, and caches
+├── agents/                 # Directory for autonomous and task-oriented agents
+│   └── README.md           # Guidelines and index of agent projects
+├── tools/                  # Directory for developer tools, MCP servers, and utilities
+│   └── README.md           # Guidelines and index of tooling projects
+├── template/               # Starter files for new contributions
+│   ├── README.md           # Reusable project documentation template
+│   ├── .gitignore          # Recommended per-project .gitignore
+│   └── .env.example        # Sanitized environment variable template
+└── .github/
+    └── PULL_REQUEST_TEMPLATE.md  # Standard checklist for submitting pull requests
 ```
 
----
-
-## Prerequisites
-
-Before running this project, ensure you have:
-- **Python 3.10+** (tested on 3.10, 3.11, 3.12)
-- **pip** (or uv) package manager
-- *(Optional)* A [Google AI Studio](https://aistudio.google.com/) API key for Gemini-enhanced reports
+- **[`agents/`](agents/README.md)**: Contains end-to-end agents and multi-agent workflows. Each agent lives in its own dedicated subfolder (`agents/<project-slug>/`).
+- **[`tools/`](tools/README.md)**: Contains developer utilities, MCP servers, evaluation harnesses, and reusable components. Each tool lives in its own dedicated subfolder (`tools/<project-slug>/`).
+- **[`template/`](template/README.md)**: Provides a standardized documentation blueprint, environment template, and local `.gitignore` so contributors can document their work consistently.
 
 ---
 
-## Installation & Setup
+## Quick Start for Contributors
 
-1. **Navigate to the project directory:**
+Ready to contribute? Follow this straightforward fork-and-pull-request workflow:
+
+1. **Browse existing contributions**: Check [`agents/`](agents/README.md) and [`tools/`](tools/README.md) to explore existing work and choose a unique, descriptive project name.
+2. **Fork the repository**: Fork this repository to your personal GitHub account.
+3. **Clone your fork**:
    ```bash
-   cd agents/nanonavs-road-anomaly
+   git clone https://github.com/<your-username>/<repo-name>.git
+   cd <repo-name>
    ```
-
-2. **Set up the virtual environment and install dependencies:**
+4. **Create a branch**:
    ```bash
-   python -m venv .venv
-
-   # Windows:
-   .venv\Scripts\activate
-   # Linux/macOS:
-   source .venv/bin/activate
-
-   pip install -r requirements.txt
+   git checkout -b feat/<your-project-slug>
    ```
-
-3. **Configure Environment Variables (optional):**
+5. **Add your project**: Create a dedicated directory under `agents/<project-slug>/` or `tools/<project-slug>/`. Copy `template/README.md`, `template/.gitignore`, and `template/.env.example` into your folder.
+6. **Implement and document**: Write your code, declare dependencies in a manifest (`requirements.txt`, `package.json`, etc.), and document setup, usage, and examples in your project's `README.md`.
+7. **Test thoroughly**: Verify that installation and execution work on a clean environment and that no credentials or virtual environments are tracked.
+8. **Commit and push**:
    ```bash
-   # Linux/macOS:
-   cp .env.example .env
-   # Windows PowerShell:
-   Copy-Item .env.example .env
+   git add agents/<project-slug>/   # or tools/<project-slug>/
+   git commit -m "feat(agents): add <project-slug>"
+   git push -u origin feat/<your-project-slug>
    ```
-   Edit `.env` and add your Gemini API key if you want AI-enhanced narratives. The agent works completely without it.
+9. **Open a Pull Request**: Submit your PR against the upstream `main` branch, completing the [Pull Request Checklist](.github/PULL_REQUEST_TEMPLATE.md).
+
+For step-by-step guidance and detailed Git commands, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
-## Configuration & Environment Variables
+## Contribution Standards
 
-| Variable Name | Required | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `GEMINI_API_KEY` | No | *None* | Google AI Studio API key for Gemini-enhanced reports |
-| `MODEL_NAME` | No | `gemini-2.5-flash` | Gemini model identifier |
-| `TEMPERATURE` | No | `0.2` | LLM temperature for narrative generation |
-| `NANONAVS_LOG_LEVEL` | No | `info` | Logging verbosity |
-| `NANONAVS_REPORT_DIR` | No | `reports` | Directory for saved report files |
+To maintain technical credibility and long-term utility, all contributions are reviewed against four core criteria:
 
-> **Note:** The agent is fully functional without any API keys. Gemini integration only adds natural-language narratives to the reports.
+1. **Reproducibility**: Clear prerequisites, dependency specifications, and setup instructions that work out-of-the-box.
+2. **Documentation Quality**: Comprehensive documentation using the provided template, including realistic inputs/outputs and known limitations.
+3. **Security & Privacy**: Zero committed credentials, API keys, or private data. All configuration must use environment variables or sanitized configuration files.
+4. **Focused Scope**: Each contribution is isolated in its own directory and does not alter unrelated parts of the repository.
 
 ---
 
-## How to Run
+## Community Context
 
-### 🚀 Universal Mobile App & Real-Time Server (Recommended)
+This repository was established in collaboration with **GDG Cloud Bengaluru** as part of the **FORK. BUILD. MERGE.** initiative under **Road to DevFest 2026**.
 
-Run the full-fledged mobile application and universal live map engine:
-
-```bash
-# Launch server
-python server.py
-
-# Or from project root on Windows:
-..\..\start_nanonavs.bat
-```
-
-1. **On your Laptop / Desktop**:
-   - Open [http://localhost:8000](http://localhost:8000)
-   - View the live universal map with real-time anomaly broadcasts and active driver tracking.
-   - Run the **Drive Simulator** to simulate trips anywhere in the world.
-
-2. **On your Physical Smartphone (Android / iOS)**:
-   - Ensure phone is connected to the same Wi-Fi.
-   - Open the displayed LAN URL (e.g., `http://10.100.7.184:8000`) or scan the QR code from the desktop UI.
-   - Tap **"Add to Home Screen"** in your mobile browser to install as a standalone native app!
-   - Mount phone in vehicle, select Start and Destination, and tap **"START TRIP & SENSING"**!
-
----
-
-### Command-Line Interface (CLI)
-
-```bash
-# Run interactive demo with default route (Silk Board → Marathahalli)
-python main.py
-
-# Run demo with a specific Bengaluru route
-python main.py --route hebbal
-
-# Run with more sensor frames for higher fidelity
-python main.py --route electronic-city --frames 500
-
-# Output results as JSON
-python main.py --json
-
-# Save reports to the reports/ directory
-python main.py --save
-
-# Analyse a custom CSV sensor data file
-python main.py --csv sensor_data.csv
-
-# Generate sample CSV data files for all routes
-python main.py --generate-sample-data
-```
-
-### Streamlit Dashboard
-
-```bash
-streamlit run app.py
-```
-
-This launches an interactive web dashboard where you can:
-- Select routes and configure sensor parameters
-- Tune detection sensitivity in real time
-- Visualise accelerometer, speed, and acoustic data
-- View anomalies on an interactive map
-- Download reports in JSON and text formats
-
----
-
-## Example Input & Output
-
-### Example CLI Input
-```bash
-python main.py --route silk-board --frames 200
-```
-
-### Example CLI Output
-```
-╔══════════════════════════════════════════════════════════════╗
-║        🛣️  NanoNavs Road Intelligence Agent  🛣️              ║
-║     Autonomous Road Anomaly Detection & Classification      ║
-╚══════════════════════════════════════════════════════════════╝
-
-📍 Route: Silk Board → Marathahalli (ORR)
-   Outer Ring Road stretch — notoriously congested and pothole-prone
-   Distance: 11.8 km
-
-📡 Generating 200 sensor frames (10 Hz sampling rate)...
-   ✓ 200 frames generated
-   ✓ 16 ground-truth anomalies injected
-
-🔍 Running anomaly detection pipeline...
-   ✓ 14 anomalies detected
-
-── Detected Anomalies ──────────────────────────────────────
-   1. 🟠 pothole              | high      | 78% conf | 0.62g | 📍 (12.920199, 77.629812)
-   2. 🟡 crack                | moderate  | 52% conf | 0.18g | 📍 (12.925468, 77.639053)
-   3. 🔴 pothole              | critical  | 91% conf | 0.85g | 📍 (12.932571, 77.651277)
-   ...
-
-═══ NanoNavs Incident Report ═══
-Report ID: RPT-A1B2C3D4
-Route: Silk Board → Marathahalli (ORR)
-Distance: 11.8 km
-Road Quality Score: 62.4/100
-
-By Severity:
-  🟢 low: 3
-  🟡 moderate: 5
-  🟠 high: 4
-  🔴 critical: 2
-
-⚠️ CAUTION: Significant surface degradation. Reduce speed advised.
-```
-
----
-
-## How to Test
-
-Run the full automated test suite:
-
-```bash
-# From the project directory:
-cd agents/nanonavs-road-anomaly
-pytest tests/ -v
-```
-
-The test suite covers:
-- **Data model** serialisation and validation (5 tests)
-- **Anomaly detector** accuracy, classification, and edge cases (7 tests)
-- **Sensor data generator** consistency and reproducibility (7 tests)
-- **Report generator** quality scoring and output formatting (5 tests)
-- **End-to-end pipeline** across all routes (2 tests)
-- **Edge cases**: single frames, zero distance, no acoustic data, extreme counts (4 tests)
-
-All tests run without any API keys or network access.
-
----
-
-## Known Limitations
-
-- **Synthetic data only**: The current demonstration uses synthetic sensor data. Real-world deployment would require hardware integration with vehicle-mounted sensors (OBD-II accelerometers, GPS modules, microphones).
-- **Threshold calibration**: Detection thresholds are empirically set and may need tuning for different vehicle types, tyre pressures, and road surface materials.
-- **No persistent storage**: Detected anomalies are not stored in a database. A production system would need a spatial database (e.g., PostGIS) for historical trend analysis.
-- **Gemini rate limits**: When using the optional Gemini AI integration, free-tier API keys are subject to rate limits (approximately 60 requests/minute).
-- **GPS accuracy**: Synthetic GPS data includes realistic HDOP jitter but does not model urban canyon effects or tunnel signal loss.
-- **Tested on**: Windows 11 with Python 3.12. Linux and macOS should work but are not formally verified.
-
----
-
-## Security & Privacy Considerations
-
-- **Secrets Handling**: API keys are loaded exclusively from environment variables via `python-dotenv`. The `.env` file is excluded by `.gitignore`. Only `.env.example` (with placeholder values) is committed.
-- **Data Privacy**: Synthetic demonstration data uses public Bengaluru road coordinates. No personal data, vehicle identifiers, or real telemetry is collected or transmitted.
-- **External Services**: When Gemini AI is enabled, anonymised anomaly statistics (type, severity, GPS coordinates) are sent to the Google Gemini API for narrative generation. No personally identifiable information is included.
-- **No Arbitrary Execution**: The agent does not execute shell commands, modify files outside its report directory, or access resources beyond its declared dependencies.
-
----
-
-## Future Improvements
-
-- [ ] Integrate real OBD-II / smartphone accelerometer data via Bluetooth or USB
-- [ ] Add PostGIS spatial database for historical anomaly tracking
-- [ ] Implement time-series anomaly detection using ML (isolation forest or autoencoder)
-- [ ] Support local models via Ollama for fully offline AI narratives
-- [ ] Add multi-vehicle fleet aggregation and consensus detection
-- [ ] Build a mobile companion app for crowd-sourced road quality reporting
-- [ ] Add OpenStreetMap integration for road segment identification
-- [ ] Implement A* routing that avoids high-anomaly-density segments
+While seeded during this community event, this repository is designed as an enduring, public open-source catalog. Contributions, maintenance, and community participation continue beyond the event.
 
 ---
 
 ## License
 
-*This project is contributed under the repository's open-source license.*
-#   N a n o N a v s _ M i n i P r o j e c t 5 
- 
- 
+This project is licensed under the [MIT License](LICENSE) &copy; 2026 GDG Cloud Bengaluru Community.
+

@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "NanoNavs Driver",
+    "slug": "nanonavs-driver",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#09090b"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.nanonavs.driver",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "NanoNavs needs your location to track road quality and flag hazards while driving.",
+        "NSMotionUsageDescription": "NanoNavs measures vehicle vibration to detect potholes and surface anomalies."
+      }
+    },
+    "android": {
+      "package": "com.nanonavs.driver",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#09090b"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "FOREGROUND_SERVICE",
+        "HIGH_SAMPLING_RATE_SENSORS",
+        "VIBRATE"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/icon.png"
+    }
+  }
+}

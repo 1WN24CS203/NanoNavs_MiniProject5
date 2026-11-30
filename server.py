@@ -390,6 +390,18 @@ async def get_db_status_endpoint():
     return database.get_db_status()
 
 
+@app.post("/api/system/reset-data")
+@app.get("/api/system/reset-data")
+async def reset_system_data():
+    """Wipes all simulated and test data from the system for a completely fresh start."""
+    result = database.wipe_all_test_data()
+    await manager.broadcast({
+        "type": "SYSTEM_DATA_RESET",
+        "timestamp": time.time()
+    })
+    return result
+
+
 @app.get("/api/stream/events")
 async def sse_event_stream(request: Request):
     """
@@ -1212,6 +1224,12 @@ if STATIC_DIR:
         ]
         return any(t in ua for t in mobile_tokens)
 
+    NO_CACHE_HEADERS = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+
     @app.get("/")
     async def serve_root(request: Request):
         """
@@ -1224,8 +1242,8 @@ if STATIC_DIR:
         if is_mobile_request(request):
             mobile_file = os.path.join(STATIC_DIR, "mobile.html")
             if os.path.exists(mobile_file):
-                return FileResponse(mobile_file)
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+                return FileResponse(mobile_file, headers=NO_CACHE_HEADERS)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
 
     @app.get("/mobile")
     @app.get("/driver")
@@ -1233,8 +1251,8 @@ if STATIC_DIR:
         """Dedicated Mobile Driver Rig route on Vercel."""
         mobile_file = os.path.join(STATIC_DIR, "mobile.html")
         if os.path.exists(mobile_file):
-            return FileResponse(mobile_file)
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+            return FileResponse(mobile_file, headers=NO_CACHE_HEADERS)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
 
     @app.get("/console")
     @app.get("/civic")
@@ -1242,7 +1260,7 @@ if STATIC_DIR:
     @app.get("/pc")
     async def serve_civic():
         """Dedicated Platform Data Console route on Vercel."""
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
 
     @app.get("/download")
     @app.get("/expo")
@@ -1250,8 +1268,8 @@ if STATIC_DIR:
         """Expo React Native & Standalone APK download portal."""
         dl_file = os.path.join(STATIC_DIR, "download.html")
         if os.path.exists(dl_file):
-            return FileResponse(dl_file)
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+            return FileResponse(dl_file, headers=NO_CACHE_HEADERS)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
 
     @app.get("/manifest.json")
     async def serve_manifest():
@@ -1265,6 +1283,7 @@ if STATIC_DIR:
         return FileResponse(
             os.path.join(STATIC_DIR, "sw.js"),
             media_type="application/javascript",
+            headers=NO_CACHE_HEADERS,
         )
 
     @app.get("/favicon.ico")

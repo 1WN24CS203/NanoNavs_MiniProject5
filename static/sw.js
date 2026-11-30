@@ -1,5 +1,5 @@
 // NanoNavs Service Worker — High Integrity Caching & Dynamic Network-First Engine
-const CACHE_NAME = 'nanonavs-v4.0-clean';
+const CACHE_NAME = 'nanonavs-v4.1-fresh';
 
 const STATIC_ASSETS = [
   '/manifest.json',

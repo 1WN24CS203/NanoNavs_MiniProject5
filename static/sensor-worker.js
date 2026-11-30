@@ -8,8 +8,10 @@
 
 const THRESHOLD_POTHOLE_G = 0.45;
 const THRESHOLD_SPEED_BUMP_G = 0.30;
-const THRESHOLD_CRACK_G = 0.15;
+const THRESHOLD_CRACK_G = 0.20;
+const THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR = 0.18; // Discard engine rumble and chassis idle hum (< 0.18g)
 const THRESHOLD_PHONE_HANDLING_OMEGA = 2.5; // rad/s (~143 deg/s)
+const SPEED_PEDESTRIAN_MAX_KMH = 12.0; // Walking & running occur below 12 km/h
 
 let windowBuffer = [];
 let windowSize = 5;
@@ -90,9 +92,26 @@ function processSensorFrame(rawFrame) {
     }
   }
 
-  // 2. Vertical G deviation from 1.0g gravity
+  // 2. Pedestrian Walking & Running Gait Filter
+  // Walking and running shake the phone with rhythmic vertical oscillations (< 12 km/h).
+  // Suppress anomaly triggers and notify UI that pedestrian motion is active.
+  if (frame.speed_kmh < SPEED_PEDESTRIAN_MAX_KMH && isPedestrianGait()) {
+    self.postMessage({
+      type: 'GAIT_DETECTED',
+      payload: { speed_kmh: frame.speed_kmh, timestamp: frame.timestamp }
+    });
+    return; // Suppress false-positives from pedestrian walking or running
+  }
+
+  // 3. Vertical G deviation from 1.0g gravity
   const accel = frame.accelerometer;
   const vMag = Math.abs(accel.z - 1.0);
+
+  // 4. Vehicle Vibration Noise Gate (Engine rumble and chassis idle hum)
+  // Engine vibrations and coarse asphalt micro-texture fall strictly below 0.18g.
+  if (vMag < THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR) {
+    return; // Normal vehicle vibration floor — ignore
+  }
 
   // Speed-adjusted sensitivity factor
   let speedFactor = 1.0;
@@ -148,6 +167,24 @@ function processSensorFrame(rawFrame) {
       payload: anomaly
     });
   }
+}
+
+function isPedestrianGait() {
+  if (windowBuffer.length < 3) return false;
+  // Examine vertical acceleration history for rhythmic human cadence (1.5 - 3.2 Hz)
+  let crossings = 0;
+  let hasStepSpike = false;
+  for (let i = 1; i < windowBuffer.length; i++) {
+    const prevDev = (windowBuffer[i - 1].accelerometer.z || 1.0) - 1.0;
+    const currDev = (windowBuffer[i].accelerometer.z || 1.0) - 1.0;
+    if ((prevDev * currDev) < 0) {
+      crossings++;
+    }
+    if (Math.abs(currDev) >= 0.18) {
+      hasStepSpike = true;
+    }
+  }
+  return hasStepSpike && crossings >= 1;
 }
 
 function isSymmetricBump() {

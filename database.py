@@ -257,12 +257,12 @@ def init_db():
         seed_baseline_coupons(cursor)
         conn.commit()
 
-    # Enforce single-digit reward costs across coupons
-    cursor.execute("UPDATE coupons SET points_cost = 5 WHERE coupon_id = 'CUP-FUEL-100' AND points_cost > 9;")
-    cursor.execute("UPDATE coupons SET points_cost = 3 WHERE coupon_id = 'CUP-FASTAG-50' AND points_cost > 9;")
-    cursor.execute("UPDATE coupons SET points_cost = 2 WHERE coupon_id = 'CUP-COFFEE-50' AND points_cost > 9;")
-    cursor.execute("UPDATE coupons SET points_cost = 7 WHERE coupon_id = 'CUP-WASH-200' AND points_cost > 9;")
-    cursor.execute("UPDATE coupons SET points_cost = 3 WHERE coupon_id = 'CUP-TYRE-FREE' AND points_cost > 9;")
+    # Enforce realistic loyalty marketplace coupon pricing
+    cursor.execute("UPDATE coupons SET points_cost = 50 WHERE coupon_id = 'CUP-FUEL-100';")
+    cursor.execute("UPDATE coupons SET points_cost = 30 WHERE coupon_id = 'CUP-FASTAG-50';")
+    cursor.execute("UPDATE coupons SET points_cost = 20 WHERE coupon_id = 'CUP-COFFEE-50';")
+    cursor.execute("UPDATE coupons SET points_cost = 100 WHERE coupon_id = 'CUP-WASH-200';")
+    cursor.execute("UPDATE coupons SET points_cost = 15 WHERE coupon_id = 'CUP-TYRE-FREE';")
     cursor.execute("UPDATE users SET points_balance = 0 WHERE username = 'admin';")
     conn.commit()
 
@@ -1233,14 +1233,14 @@ def seed_baseline_users(cursor: sqlite3.Cursor):
 
 
 def seed_baseline_coupons(cursor: sqlite3.Cursor):
-    """Seed rewards marketplace coupons with single-digit point values."""
+    """Seed rewards marketplace coupons with realistic loyalty point pricing."""
     sample_coupons = [
         (
             "CUP-FUEL-100",
             "₹100 Fuel Cashback Voucher",
             "HPCL / Indian Oil",
             "Fuel",
-            5,
+            50,
             "₹100 OFF",
             "Valid on petrol or diesel purchase of ₹500 or more at participating fuel pumps.",
             "fuel",
@@ -1251,7 +1251,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "₹50 FASTag Toll Credit",
             "NHAI / PayTM FASTag",
             "Toll",
-            3,
+            30,
             "₹50 FREE",
             "Instant top-up to your linked vehicle FASTag RFID pass for highway tolling.",
             "navigation-2",
@@ -1262,7 +1262,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "50% Off Highway Brew",
             "Third Wave Coffee / CCD",
             "Food",
-            2,
+            20,
             "50% OFF",
             "Enjoy 50% discount on any espresso or cold brew at participating drive-thrus.",
             "coffee",
@@ -1273,7 +1273,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "₹200 Off Express Vehicle Spa",
             "SpeedWash Auto Hub",
             "Service",
-            7,
+            100,
             "₹200 OFF",
             "Complete exterior pressure wash, high-density snow foam rinse, and tyre gloss.",
             "sparkles",
@@ -1284,7 +1284,7 @@ def seed_baseline_coupons(cursor: sqlite3.Cursor):
             "Free Tyre Alignment & Nitrogen",
             "Apollo / MRF Tyres",
             "Service",
-            3,
+            15,
             "FREE SERVICE",
             "Full 4-wheel laser alignment check and nitrogen tire inflation voucher.",
             "disc",

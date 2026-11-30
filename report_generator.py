@@ -91,8 +91,8 @@ class ReportGenerator:
         severity_weights = {
             SeverityLevel.LOW: 1.5,
             SeverityLevel.MODERATE: 3.5,
-            SeverityLevel.HIGH: 7.0,
-            SeverityLevel.CRITICAL: 14.0,
+            SeverityLevel.HIGH: 6.0,
+            SeverityLevel.CRITICAL: 10.0,
         }
 
         total_penalty = sum(
@@ -104,8 +104,9 @@ class ReportGenerator:
         anomaly_density = total_penalty / distance_factor
 
         # Calibrated logarithmic-damped ASTM D6433 PCI deduct curve
+        # Prevents rapid score collapse from isolated misreadings or common Indian road joints
         import math
-        deduct = min(100.0, 18.5 * math.log1p(anomaly_density * 1.8) + (anomaly_density * 1.2))
+        deduct = min(100.0, 14.0 * math.log1p(anomaly_density * 1.0) + (anomaly_density * 1.8))
         score = max(0.0, 100.0 - deduct)
         return round(score, 1)
 

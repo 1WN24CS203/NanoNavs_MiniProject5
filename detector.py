@@ -28,8 +28,8 @@ from models import (
 # Vertical G-force thresholds for anomaly classification
 THRESHOLD_POTHOLE_G = 0.45        # Strong downward jolt
 THRESHOLD_SPEED_BUMP_G = 0.30     # Moderate sustained bump
-THRESHOLD_CRACK_G = 0.15          # Minor surface irregularity
-THRESHOLD_NOISE_FLOOR_G = 0.08    # Below this, considered smooth road
+THRESHOLD_CRACK_G = 0.18          # Minor surface irregularity
+THRESHOLD_NOISE_FLOOR_G = 0.15    # Below this, considered vehicle vibration / smooth road
 
 # Acoustic thresholds
 THRESHOLD_IMPACT_DB = 78.0        # Loud impact noise
@@ -152,6 +152,11 @@ class AnomalyDetector:
 
         # Gate 4: GPS Quality (hdop must not exceed hard limit)
         if current_frame.gps and current_frame.gps.hdop > 15.0:
+            return None
+
+        # Gate 5: Pedestrian Walking & Running Gait Filter
+        # Human stepping cadence (< 12 km/h) creates rhythmic vertical oscillations that must be rejected.
+        if current_frame.vehicle_speed_kmh < 12.0 and self._is_pedestrian_gait():
             return None
 
         G = 1.0  # All hard gates passed
@@ -277,6 +282,31 @@ class AnomalyDetector:
         )
 
         return detection
+
+    def _is_pedestrian_gait(self) -> bool:
+        """
+        Detects rhythmic human walking (1.5-2.2 Hz) or running (2.5-3.5 Hz)
+        vertical step oscillations when traveling at pedestrian speeds (< 12 km/h).
+        """
+        if len(self._window) < 3:
+            return False
+
+        # Verify speed is strictly in pedestrian range (< 12 km/h)
+        speeds = [f.vehicle_speed_kmh for f in self._window]
+        if max(speeds) >= 12.0:
+            return False
+
+        z_devs = [f.accelerometer.z - 1.0 for f in self._window]
+        crossings = 0
+        has_step_impact = False
+
+        for i in range(1, len(z_devs)):
+            if z_devs[i] * z_devs[i - 1] < 0:
+                crossings += 1
+            if abs(z_devs[i]) >= 0.18:
+                has_step_impact = True
+
+        return has_step_impact and crossings >= 1
 
     def _is_symmetric_bump(self) -> bool:
         """Check if the Z-axis profile is symmetric (characteristic of speed bumps)."""

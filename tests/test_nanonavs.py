@@ -818,13 +818,13 @@ class TestRewardsAndCouponsMarketplace:
         assert my_vouchers[0]["promo_code"] == red_data["redemption"]["promo_code"]
 
     def test_single_digit_rewards_and_expo_portal(self):
-        # 1. Verify all marketplace coupons have single-digit costs (1-9 pts)
+        # 1. Verify marketplace coupons have realistic pricing (15-100 pts)
         cat_resp = self.client.get("/api/rewards/coupons")
         assert cat_resp.status_code == 200
         coupons = cat_resp.json()["coupons"]
         assert len(coupons) >= 5
         for c in coupons:
-            assert 1 <= c["points_cost"] <= 9, f"Coupon {c['coupon_id']} cost {c['points_cost']} is not single-digit!"
+            assert 15 <= c["points_cost"] <= 100, f"Coupon {c['coupon_id']} cost {c['points_cost']} is not realistic marketplace pricing!"
 
         # 2. Verify new user signup receives single-digit welcome balance (5 pts)
         new_driver_id = f"single_digit_{int(time.time() * 1000) % 100000}"

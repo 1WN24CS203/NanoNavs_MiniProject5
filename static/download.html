@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#09090b">
-  <title>Download NanoNavs Driver — Mobile App & Expo APK</title>
+  <title>Download NanoNavs Driver — Mobile App for iOS & Android</title>
   
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=4.2.0">
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
 
   <style>
@@ -18,11 +18,12 @@
       overflow-y: auto;
       display: flex;
       flex-direction: column;
+      font-family: var(--font-sans);
     }
     .download-container {
-      max-width: 860px;
+      max-width: 920px;
       margin: 0 auto;
-      padding: 32px 18px 60px;
+      padding: 36px 20px 60px;
       width: 100%;
     }
     .download-hero {
@@ -36,131 +37,205 @@
       filter: drop-shadow(0 4px 16px rgba(6, 182, 212, 0.3));
     }
     .hero-title {
-      font-size: 1.8rem;
+      font-size: 2rem;
       font-weight: 800;
       color: #fff;
       letter-spacing: -0.5px;
     }
     .hero-sub {
-      font-size: 0.9rem;
+      font-size: 0.92rem;
       color: var(--foreground-muted);
-      margin-top: 6px;
-      max-width: 540px;
+      margin-top: 8px;
+      max-width: 580px;
       margin-left: auto;
       margin-right: auto;
       line-height: 1.5;
     }
-    .download-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 16px;
-      margin-bottom: 32px;
+
+    /* Platform Switcher Tabs */
+    .platform-tabs {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 28px;
     }
-    .dl-card {
+    .platform-tab-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 20px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 22px 20px;
+      border-radius: var(--radius-md);
+      color: var(--foreground-muted);
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .platform-tab-btn.active {
+      background: var(--card-elevated);
+      color: #fff;
+      border-color: var(--accent-cyan);
+      box-shadow: 0 0 15px rgba(6, 182, 212, 0.2);
+    }
+
+    /* Main Download Showcase Grid */
+    .download-showcase {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      margin-bottom: 32px;
+    }
+    @media (max-width: 768px) {
+      .download-showcase {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .qr-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 28px 24px;
       display: flex;
       flex-direction: column;
-      transition: all 0.2s ease;
+      align-items: center;
+      text-align: center;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
       position: relative;
     }
-    .dl-card:hover {
-      border-color: var(--border-focus);
-      transform: translateY(-2px);
+    .qr-frame {
+      background: #ffffff;
+      padding: 14px;
+      border-radius: var(--radius-lg);
+      margin: 18px 0;
+      box-shadow: 0 8px 25px rgba(0, 0, 0, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
     }
-    .dl-card.highlight {
-      border-color: rgba(6, 182, 212, 0.4);
-      background: radial-gradient(circle at 50% 0%, rgba(6, 182, 212, 0.08) 0%, #121215 100%);
+    .qr-img {
+      width: 190px;
+      height: 190px;
+      display: block;
+      border-radius: 4px;
     }
-    .dl-badge {
-      font-size: 0.68rem;
+    .qr-scan-badge {
+      font-size: 0.72rem;
       font-weight: 700;
-      letter-spacing: 0.6px;
-      padding: 3px 8px;
-      border-radius: 9999px;
-      display: inline-block;
-      align-self: flex-start;
-      margin-bottom: 12px;
-      text-transform: uppercase;
-    }
-    .dl-badge.cyan {
-      background: rgba(6, 182, 212, 0.15);
       color: var(--accent-cyan);
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      background: rgba(6, 182, 212, 0.1);
+      border: 1px solid rgba(6, 182, 212, 0.25);
+      padding: 4px 12px;
+      border-radius: 9999px;
     }
-    .dl-badge.emerald {
-      background: rgba(16, 185, 129, 0.15);
-      color: var(--status-emerald);
+    .qr-link-display {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--foreground-muted);
+      background: rgba(0, 0, 0, 0.3);
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      margin-top: 10px;
+      word-break: break-all;
     }
-    .dl-badge.amber {
-      background: rgba(245, 158, 11, 0.15);
-      color: var(--status-amber);
+
+    .instructions-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 28px 24px;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
     }
-    .dl-card-title {
-      font-size: 1.1rem;
+    .inst-step {
+      display: flex;
+      gap: 14px;
+      margin-bottom: 20px;
+      align-items: flex-start;
+    }
+    .step-num {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: rgba(6, 182, 212, 0.15);
+      border: 1.5px solid var(--accent-cyan);
+      color: var(--accent-cyan);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 0.8rem;
+      flex-shrink: 0;
+    }
+    .step-content h4 {
+      font-size: 0.92rem;
       font-weight: 700;
       color: #fff;
-      margin-bottom: 6px;
+      margin-bottom: 3px;
     }
-    .dl-card-desc {
+    .step-content p {
       font-size: 0.8rem;
       color: var(--foreground-muted);
-      line-height: 1.5;
-      margin-bottom: 18px;
-      flex-grow: 1;
+      line-height: 1.45;
     }
-    .dl-btn {
+
+    .dl-btn-row {
+      display: flex;
+      gap: 10px;
+      margin-top: auto;
+      flex-wrap: wrap;
+    }
+    .dl-action-btn {
+      flex: 1;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      padding: 10px 14px;
-      border-radius: var(--radius-sm);
-      font-size: 0.82rem;
+      padding: 12px 16px;
+      border-radius: var(--radius-md);
+      font-size: 0.84rem;
       font-weight: 700;
       text-decoration: none;
       cursor: pointer;
-      transition: all 0.15s ease;
-      border: none;
+      transition: all 0.2s ease;
+      min-width: 140px;
     }
-    .dl-btn.primary {
+    .dl-action-btn.primary {
       background: var(--accent-cyan);
       color: #09090b;
     }
-    .dl-btn.primary:hover {
+    .dl-action-btn.primary:hover {
       background: #22d3ee;
+      transform: translateY(-1px);
     }
-    .dl-btn.secondary {
+    .dl-action-btn.secondary {
       background: var(--card-elevated);
       color: var(--foreground);
       border: 1px solid var(--border);
     }
-    .dl-btn.secondary:hover {
-      background: rgba(255, 255, 255, 0.05);
+    .dl-action-btn.secondary:hover {
+      background: rgba(255, 255, 255, 0.06);
       border-color: var(--border-focus);
     }
-    .code-snippet {
-      background: #09090b;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      font-family: var(--font-mono);
-      font-size: 0.75rem;
-      color: #38bdf8;
-      margin-bottom: 12px;
-      overflow-x: auto;
-    }
+
     .rewards-banner-strip {
       background: linear-gradient(135deg, rgba(251, 191, 36, 0.08) 0%, rgba(6, 182, 212, 0.08) 100%);
       border: 1px solid rgba(251, 191, 36, 0.25);
       border-radius: var(--radius-lg);
-      padding: 18px 20px;
+      padding: 20px 24px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
       flex-wrap: wrap;
+      margin-top: 10px;
     }
     .back-nav {
       margin-bottom: 24px;
@@ -185,7 +260,7 @@
     <div class="back-nav">
       <a href="/" class="back-link">
         <i data-lucide="arrow-left" style="width: 14px; height: 14px;"></i>
-        <span>Return to Central Command</span>
+        <span>Return to Platform Console</span>
       </a>
     </div>
 
@@ -193,76 +268,233 @@
       <img src="/static/assets/logo-wide.jpg" alt="NanoNavs Logo" class="hero-logo">
       <h1 class="hero-title">Download NanoNavs Driver App</h1>
       <p class="hero-sub">
-        Choose your preferred platform: Launch instantly in Expo Go, build a standalone Android APK, or open the Edge Telemetry Rig PWA directly on your smartphone.
+        Scan the QR code with your smartphone camera to launch the Edge Sensor Rig immediately on iOS (iPhone/iPad) or Android.
       </p>
     </div>
 
-    <!-- 3 Options Grid -->
-    <div class="download-grid">
+    <!-- Platform Selection Tabs -->
+    <div class="platform-tabs">
+      <button id="tab-ios-btn" class="platform-tab-btn active">
+        <i data-lucide="apple" style="width: 16px; height: 16px;"></i>
+        <span>iOS (iPhone / iPad)</span>
+      </button>
+      <button id="tab-android-btn" class="platform-tab-btn">
+        <i data-lucide="smartphone" style="width: 16px; height: 16px;"></i>
+        <span>Android</span>
+      </button>
+      <button id="tab-expo-btn" class="platform-tab-btn">
+        <i data-lucide="layers" style="width: 16px; height: 16px;"></i>
+        <span>Expo Go Native</span>
+      </button>
+    </div>
 
-      <!-- OPTION 1: EXPO GO INSTANT RUN -->
-      <div class="dl-card highlight">
-        <span class="dl-badge cyan">Instant Phone Test</span>
-        <h3 class="dl-card-title">Expo Go (iOS & Android)</h3>
-        <p class="dl-card-desc">
-          Run native hardware sensors directly on your physical smartphone with zero build wait time using the official Expo Go app.
-        </p>
-        <div class="code-snippet">cd nanonavs-mobile<br>npx expo start</div>
-        <a href="https://expo.dev/client" target="_blank" class="dl-btn primary">
-          <i data-lucide="smartphone" style="width: 15px; height: 15px;"></i>
-          <span>Get Expo Go App</span>
-        </a>
+    <!-- MAIN SHOWCASE GRID (QR CODE + STEP INSTRUCTIONS) -->
+    <div class="download-showcase">
+      
+      <!-- LEFT: DYNAMIC QR CODE CARD -->
+      <div class="qr-card">
+        <span class="qr-scan-badge">Point Camera to Scan</span>
+        <div class="qr-frame">
+          <img id="dynamic-qr-img" class="qr-img" src="" alt="Scan QR Code to Open NanoNavs App">
+        </div>
+        <h3 id="qr-target-title" style="font-size: 1.05rem; font-weight: 700; color: #fff; margin-bottom: 4px;">iOS / Android Instant App</h3>
+        <p style="font-size: 0.78rem; color: var(--foreground-muted); max-width: 280px;">Open your iPhone Camera or Google Lens and tap the notification link to open.</p>
+        <div id="qr-target-url" class="qr-link-display">https://nanonavs.vercel.app/mobile</div>
       </div>
 
-      <!-- OPTION 2: STANDALONE ANDROID APK (EAS BUILD) -->
-      <div class="dl-card">
-        <span class="dl-badge emerald">Standalone Install</span>
-        <h3 class="dl-card-title">Android Standalone APK</h3>
-        <p class="dl-card-desc">
-          Compile and download a standalone <code>.apk</code> binary package via Expo Application Services (EAS) to distribute to drivers.
-        </p>
-        <div class="code-snippet">npx eas-cli build -p android --profile preview</div>
-        <a href="/nanonavs-mobile/README.md" target="_blank" class="dl-btn secondary">
-          <i data-lucide="download" style="width: 15px; height: 15px;"></i>
-          <span>Build APK Instructions</span>
-        </a>
-      </div>
+      <!-- RIGHT: PLATFORM INSTRUCTIONS -->
+      <div class="instructions-card">
+        
+        <!-- VIEW 1: iOS INSTRUCTIONS -->
+        <div id="view-ios" class="platform-view">
+          <h3 style="font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
+            <i data-lucide="apple" style="width: 18px; height: 18px; color: var(--accent-cyan);"></i>
+            <span>Installing on Apple iOS (iPhone)</span>
+          </h3>
 
-      <!-- OPTION 3: INSTANT PWA (ADD TO HOME SCREEN) -->
-      <div class="dl-card">
-        <span class="dl-badge amber">Web PWA Rig</span>
-        <h3 class="dl-card-title">Driver PWA (No Install)</h3>
-        <p class="dl-card-desc">
-          Runs directly in Chrome/Safari with Silent Audio Keepalive and dedicated Web Workers. Tap "Add to Home Screen" to install.
-        </p>
-        <div class="code-snippet">https://nanonavs.vercel.app/mobile</div>
-        <a href="/mobile" class="dl-btn primary">
-          <i data-lucide="navigation" style="width: 15px; height: 15px;"></i>
-          <span>Launch Web Driver Rig</span>
-        </a>
+          <div class="inst-step">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <h4>Scan QR with Camera</h4>
+              <p>Open the native Camera app on your iPhone and point it at the QR code on the left. Tap the yellow Safari banner that appears.</p>
+            </div>
+          </div>
+
+          <div class="inst-step">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <h4>Tap the Share Button</h4>
+              <p>In Safari, tap the <strong>Share</strong> button (the box with an upward arrow at the bottom toolbar).</p>
+            </div>
+          </div>
+
+          <div class="inst-step">
+            <div class="step-num">3</div>
+            <div class="step-content">
+              <h4>Select "Add to Home Screen"</h4>
+              <p>Scroll down and tap <strong>Add to Home Screen</strong>. NanoNavs will install as a standalone app with hardware sensors enabled.</p>
+            </div>
+          </div>
+
+          <div class="dl-btn-row">
+            <a href="/mobile" class="dl-action-btn primary" target="_blank">
+              <i data-lucide="external-link" style="width: 15px; height: 15px;"></i>
+              <span>Open on this Device</span>
+            </a>
+            <a href="https://apps.apple.com/app/expo-go/id982107779" target="_blank" class="dl-action-btn secondary">
+              <i data-lucide="apple" style="width: 15px; height: 15px;"></i>
+              <span>Expo Go (App Store)</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- VIEW 2: ANDROID INSTRUCTIONS -->
+        <div id="view-android" class="platform-view" style="display: none;">
+          <h3 style="font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
+            <i data-lucide="smartphone" style="width: 18px; height: 18px; color: var(--status-emerald);"></i>
+            <span>Installing on Android</span>
+          </h3>
+
+          <div class="inst-step">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <h4>Scan with Camera or Lens</h4>
+              <p>Open your Android Camera or Google Lens and point at the QR code. Tap the link to open in Chrome.</p>
+            </div>
+          </div>
+
+          <div class="inst-step">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <h4>Tap "Add to Home Screen" or "Install"</h4>
+              <p>Chrome will display an "Install App" prompt at the bottom. Tap Install, or tap the 3 dots menu (⋮) → <strong>Install app</strong>.</p>
+            </div>
+          </div>
+
+          <div class="inst-step">
+            <div class="step-num">3</div>
+            <div class="step-content">
+              <h4>Full Hardware Telemetry Active</h4>
+              <p>Launch from your home screen. Background sensor sync and silent keepalive keep telemetry streaming during drives.</p>
+            </div>
+          </div>
+
+          <div class="dl-btn-row">
+            <a href="/mobile" class="dl-action-btn primary" target="_blank">
+              <i data-lucide="external-link" style="width: 15px; height: 15px;"></i>
+              <span>Open in Chrome</span>
+            </a>
+            <a href="https://play.google.com/store/apps/details?id=host.exp.exponent" target="_blank" class="dl-action-btn secondary">
+              <i data-lucide="download" style="width: 15px; height: 15px;"></i>
+              <span>Expo Go (Play Store)</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- VIEW 3: EXPO GO NATIVE INSTRUCTIONS -->
+        <div id="view-expo" class="platform-view" style="display: none;">
+          <h3 style="font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
+            <i data-lucide="layers" style="width: 18px; height: 18px; color: #fbbf24;"></i>
+            <span>Expo Go Native App (iOS & Android)</span>
+          </h3>
+
+          <div class="inst-step">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <h4>Download Free Expo Go</h4>
+              <p>Install official <strong>Expo Go</strong> from the Apple App Store or Google Play Store on your phone.</p>
+            </div>
+          </div>
+
+          <div class="inst-step">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <h4>Scan Project QR Code</h4>
+              <p>Open the Camera on iOS (or Expo Go app on Android) and scan the QR code to launch the native React Native sensor rig directly.</p>
+            </div>
+          </div>
+
+          <div class="dl-btn-row">
+            <a href="https://apps.apple.com/app/expo-go/id982107779" target="_blank" class="dl-action-btn secondary">
+              <i data-lucide="apple" style="width: 15px; height: 15px;"></i>
+              <span>iOS App Store</span>
+            </a>
+            <a href="https://play.google.com/store/apps/details?id=host.exp.exponent" target="_blank" class="dl-action-btn secondary">
+              <i data-lucide="smartphone" style="width: 15px; height: 15px;"></i>
+              <span>Google Play</span>
+            </a>
+          </div>
+        </div>
+
       </div>
 
     </div>
 
-    <!-- Single Digit Rewards Banner -->
+    <!-- Loyalty Rewards Banner -->
     <div class="rewards-banner-strip">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <i data-lucide="coins" style="width: 28px; height: 28px; color: #fbbf24;"></i>
+        <i data-lucide="coins" style="width: 30px; height: 30px; color: #fbbf24; flex-shrink: 0;"></i>
         <div>
-          <h4 style="font-size: 0.95rem; font-weight: 700; color: #fff;">Calibrated Single-Digit Driver Rewards</h4>
-          <p style="font-size: 0.78rem; color: var(--foreground-muted); margin-top: 2px;">
-            +5 pts Welcome Bonus • +1 pt / km • +2 pts / hazard • Redeem real vouchers starting at 2 pts
+          <h4 style="font-size: 0.98rem; font-weight: 700; color: #fff;">Calibrated Driver Reward Economy</h4>
+          <p style="font-size: 0.78rem; color: var(--foreground-muted); margin-top: 3px;">
+            Drive & stream edge telemetry to earn NanoPoints • +1 pt / km • +2 pts / verified hazard • Redeem vouchers (50 pts for ₹100 Fuel, 30 pts for FASTag, 100 pts for Car Wash)
           </p>
         </div>
       </div>
-      <a href="/mobile" class="dl-btn secondary" style="font-size: 0.78rem;">
-        <span>Claim 5 pts in Wallet ↗</span>
+      <a href="/mobile" class="dl-action-btn secondary" style="font-size: 0.8rem; flex: 0 0 auto;">
+        <span>Open Rewards Store ↗</span>
       </a>
     </div>
 
   </div>
 
   <script>
+    // Compute current dynamic install URL based on host domain
+    const host = window.location.origin;
+    const mobileTargetUrl = `${host}/mobile`;
+
+    // Render dynamic high-contrast QR code
+    const qrImg = document.getElementById('dynamic-qr-img');
+    const qrUrlText = document.getElementById('qr-target-url');
+    if (qrImg && qrUrlText) {
+      qrUrlText.innerText = mobileTargetUrl;
+      // High-resolution vector QR code API without external dependencies
+      qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=4&data=${encodeURIComponent(mobileTargetUrl)}`;
+    }
+
+    // Platform Tab Switching
+    const tabIosBtn = document.getElementById('tab-ios-btn');
+    const tabAndroidBtn = document.getElementById('tab-android-btn');
+    const tabExpoBtn = document.getElementById('tab-expo-btn');
+
+    const viewIos = document.getElementById('view-ios');
+    const viewAndroid = document.getElementById('view-android');
+    const viewExpo = document.getElementById('view-expo');
+    const qrTitle = document.getElementById('qr-target-title');
+
+    function switchPlatform(platform) {
+      [tabIosBtn, tabAndroidBtn, tabExpoBtn].forEach(b => b.classList.remove('active'));
+      [viewIos, viewAndroid, viewExpo].forEach(v => v.style.display = 'none');
+
+      if (platform === 'ios') {
+        tabIosBtn.classList.add('active');
+        viewIos.style.display = 'block';
+        qrTitle.innerText = 'Apple iOS (iPhone / iPad)';
+      } else if (platform === 'android') {
+        tabAndroidBtn.classList.add('active');
+        viewAndroid.style.display = 'block';
+        qrTitle.innerText = 'Android Phone App';
+      } else if (platform === 'expo') {
+        tabExpoBtn.classList.add('active');
+        viewExpo.style.display = 'block';
+        qrTitle.innerText = 'Expo Go Native App';
+      }
+    }
+
+    tabIosBtn.addEventListener('click', () => switchPlatform('ios'));
+    tabAndroidBtn.addEventListener('click', () => switchPlatform('android'));
+    tabExpoBtn.addEventListener('click', () => switchPlatform('expo'));
+
     if (window.lucide) window.lucide.createIcons();
   </script>
 </body>

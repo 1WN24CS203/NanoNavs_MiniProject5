@@ -16,7 +16,7 @@
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
-  <link rel="stylesheet" href="/static/mobile.css?v=4.0.0">
+  <link rel="stylesheet" href="/static/mobile.css?v=4.1.0">
   
   <!-- Lucide Vector Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
@@ -108,6 +108,12 @@
         <div id="mobile-guard-alert" class="mobile-guard-banner">
           <i data-lucide="shield-alert" style="width: 14px; height: 14px;"></i>
           <span>Handling motion detected — anomaly trigger suppressed</span>
+        </div>
+
+        <!-- Pedestrian Gait Guard Alert Banner (Walking / Running) -->
+        <div id="mobile-gait-alert" class="mobile-guard-banner" style="display: none; background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.4); color: #fbbf24;">
+          <i data-lucide="footprints" style="width: 14px; height: 14px;"></i>
+          <span>Pedestrian motion (walking/running) — telemetry paused</span>
         </div>
 
         <!-- Mini Live Route View -->
@@ -379,6 +385,6 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/static/audio-keepalive.js?v=4.0.0"></script>
-  <script src="/static/mobile.js?v=4.0.0"></script>
+  <script src="/static/mobile.js?v=4.1.0"></script>
 </body>
 </html>

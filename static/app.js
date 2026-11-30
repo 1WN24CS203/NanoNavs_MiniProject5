@@ -222,8 +222,8 @@ const BASEMAP_PRESETS = {
     name: 'Google Maps (Roads)',
     url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
     subdomains: ['0', '1', '2', '3'],
-    maxZoom: 22,
-    maxNativeZoom: 21,
+    maxZoom: 21,
+    maxNativeZoom: 18,
     attribution: '&copy; Google Maps',
     night: false
   },
@@ -231,8 +231,8 @@ const BASEMAP_PRESETS = {
     name: 'Google Maps (Satellite)',
     url: 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
     subdomains: ['0', '1', '2', '3'],
-    maxZoom: 22,
-    maxNativeZoom: 21,
+    maxZoom: 21,
+    maxNativeZoom: 18,
     attribution: '&copy; Google Maps Imagery',
     night: false
   },
@@ -240,8 +240,8 @@ const BASEMAP_PRESETS = {
     name: 'Google Maps (Night)',
     url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
     subdomains: ['0', '1', '2', '3'],
-    maxZoom: 22,
-    maxNativeZoom: 21,
+    maxZoom: 21,
+    maxNativeZoom: 18,
     attribution: '&copy; Google Maps',
     night: true
   },
@@ -249,7 +249,7 @@ const BASEMAP_PRESETS = {
     name: 'OpenStreetMap (OSM)',
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     subdomains: [],
-    maxZoom: 19,
+    maxZoom: 21,
     maxNativeZoom: 19,
     attribution: '&copy; OpenStreetMap contributors',
     night: false
@@ -377,7 +377,7 @@ async function fetchPlatformStats() {
 
 async function fetchUniversalDefects() {
   try {
-    const res = await fetch('/api/anomalies?limit=1000');
+    const res = await fetch(`/api/anomalies?limit=1000&_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json();
     consoleState.anomalies = data.anomalies || [];
     consoleState.lastSyncTime = Date.now() / 1000;

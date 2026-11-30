@@ -188,8 +188,8 @@ const MOBILE_BASEMAPS = {
     name: 'Google Maps (Roads)',
     url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
     subdomains: ['0', '1', '2', '3'],
-    maxZoom: 22,
-    maxNativeZoom: 21,
+    maxZoom: 21,
+    maxNativeZoom: 18,
     attribution: '&copy; Google Maps',
     night: false
   },
@@ -197,8 +197,8 @@ const MOBILE_BASEMAPS = {
     name: 'Google Maps (Satellite)',
     url: 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
     subdomains: ['0', '1', '2', '3'],
-    maxZoom: 22,
-    maxNativeZoom: 21,
+    maxZoom: 21,
+    maxNativeZoom: 18,
     attribution: '&copy; Google Maps Imagery',
     night: false
   },
@@ -206,8 +206,8 @@ const MOBILE_BASEMAPS = {
     name: 'Google Maps (Night)',
     url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
     subdomains: ['0', '1', '2', '3'],
-    maxZoom: 22,
-    maxNativeZoom: 21,
+    maxZoom: 21,
+    maxNativeZoom: 18,
     attribution: '&copy; Google Maps',
     night: true
   },
@@ -215,7 +215,7 @@ const MOBILE_BASEMAPS = {
     name: 'OpenStreetMap (OSM)',
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     subdomains: [],
-    maxZoom: 19,
+    maxZoom: 21,
     maxNativeZoom: 19,
     attribution: '&copy; OpenStreetMap',
     night: false
@@ -767,15 +767,20 @@ function handleServerAnomaly(anomaly) {
   mobileState.anomaliesDetected++;
   mobileState.detectedAnomaliesList.push(anomaly);
 
-  // Calibrated ASTM D6433 logarithmic decay
+  // Calibrated ASTM D6433 logarithmic decay normalized by distance driven
   const totalSeverityPoints = mobileState.detectedAnomaliesList.reduce((acc, a) => {
     const sev = a.severity || 'moderate';
-    const weight = sev === 'critical' ? 6 : (sev === 'high' ? 4 : 2);
+    const weight = sev === 'critical' ? 4 : (sev === 'high' ? 2.5 : 1.5);
     return acc + weight;
   }, 0);
 
-  // Rating smoothly degrades based on defects count, but never drops below 30 on typical city routes
-  const calibratedScore = Math.max(30, Math.round(100 - (18.5 * Math.log1p(totalSeverityPoints * 0.35))));
+  // Normalize by audited distance so short drives or isolated bumps don't collapse rating
+  const distanceKm = Math.max(0.5, (mobileState.simIndex > 0 ? (mobileState.simIndex * 0.05) : 0.8));
+  const defectDensity = totalSeverityPoints / distanceKm;
+
+  // Rating smoothly degrades based on density, calibrated for Indian roads (minimum 45 on city drives)
+  const deduct = Math.min(55, Math.round(8.5 * Math.log1p(defectDensity * 0.4)));
+  const calibratedScore = Math.max(45, 100 - deduct);
   mobileState.roadQualityScore = calibratedScore;
 
   const scoreEl = document.getElementById('mobile-hud-score');
@@ -1254,8 +1259,27 @@ function initWorker() {
   try {
     mobileState.sensorWorker = new Worker('/static/sensor-worker.js');
     mobileState.sensorWorker.onmessage = (e) => {
-      if (e.data && e.data.type === 'ANOMALY_TRIGGER') {
+      if (!e.data) return;
+      if (e.data.type === 'ANOMALY_TRIGGER' || e.data.type === 'ANOMALY_DETECTED') {
         handleServerAnomaly(e.data.payload);
+      } else if (e.data.type === 'GAIT_DETECTED') {
+        const gaitBanner = document.getElementById('mobile-gait-alert');
+        if (gaitBanner) {
+          gaitBanner.style.display = 'flex';
+          clearTimeout(gaitBanner._timeout);
+          gaitBanner._timeout = setTimeout(() => {
+            gaitBanner.style.display = 'none';
+          }, 2500);
+        }
+      } else if (e.data.type === 'PHONE_HANDLING_DETECTED') {
+        const guardBanner = document.getElementById('mobile-guard-alert');
+        if (guardBanner) {
+          guardBanner.style.display = 'flex';
+          clearTimeout(guardBanner._timeout);
+          guardBanner._timeout = setTimeout(() => {
+            guardBanner.style.display = 'none';
+          }, 2200);
+        }
       }
     };
   } catch (e) {
@@ -1268,7 +1292,7 @@ function initWorker() {
 async function fetchUniversalHazards() {
   if (!mobileState.anomalyMarkersGroup) return;
   try {
-    const res = await fetch('/api/anomalies?limit=500');
+    const res = await fetch(`/api/anomalies?limit=500&_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json();
     mobileState.anomalyMarkersGroup.clearLayers();
 

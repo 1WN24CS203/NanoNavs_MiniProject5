@@ -26,13 +26,48 @@ else:
     DB_PATH = os.path.join(os.path.dirname(__file__), "nanonavs.db")
 
 # ── Dual Database Backend: MongoDB + SQL (SQLite) ───────────────────────────
-MONGODB_URI = os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URL")
+# Load environment variables from .env or ,env (current dir and parent dirs)
+try:
+    from dotenv import load_dotenv
+    for candidate_dir in [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__)), os.getcwd()]:
+        for candidate_file in [".env", ",env"]:
+            env_path = os.path.join(candidate_dir, candidate_file)
+            if os.path.isfile(env_path):
+                load_dotenv(env_path, override=False)
+except Exception:
+    pass
+
+def _resolve_mongodb_uri() -> Optional[str]:
+    uri = os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URL")
+    if uri:
+        return uri
+    # Check direct file reading of ,env or .env if os.environ doesn't have it
+    for candidate_dir in [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__)), os.getcwd()]:
+        for candidate_file in [".env", ",env"]:
+            env_path = os.path.join(candidate_dir, candidate_file)
+            if os.path.isfile(env_path):
+                try:
+                    with open(env_path, "r", encoding="utf-8") as f:
+                        for line in f:
+                            line = line.strip()
+                            if line.startswith("MONGODB_URI=") or line.startswith("MONGO_URL="):
+                                val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                                if val:
+                                    os.environ["MONGODB_URI"] = val
+                                    return val
+                except Exception:
+                    pass
+    return None
+
+MONGODB_URI = _resolve_mongodb_uri()
 
 _mongo_client = None
 _mongo_db = None
 
 def get_mongo_db():
-    global _mongo_client, _mongo_db
+    global _mongo_client, _mongo_db, MONGODB_URI
+    if not MONGODB_URI:
+        MONGODB_URI = _resolve_mongodb_uri()
     if _mongo_db is None and MONGODB_URI:
         try:
             import pymongo
@@ -42,10 +77,10 @@ def get_mongo_db():
                 _mongo_db = _mongo_client.get_default_database()
             except Exception:
                 _mongo_db = _mongo_client["nanonavs"]
-            if _mongo_db is None:
+            if _mongo_db is None or _mongo_db.name in ("admin", "test", ""):
                 _mongo_db = _mongo_client["nanonavs"]
         except Exception as e:
-            print(f"[NanoNavs DB] MongoDB warning: {e}. Falling back to SQL/SQLite.")
+            print(f"[NanoNavs DB] MongoDB connection error: {e}. Falling back to SQL/SQLite.")
             _mongo_db = None
     return _mongo_db
 

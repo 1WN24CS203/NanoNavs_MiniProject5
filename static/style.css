@@ -1345,17 +1345,18 @@ html, body {
 .kpi-val.rose { color: var(--status-rose); }
 
 .dock-tabs {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   border-bottom: 1px solid var(--border-subtle);
-  background: rgba(9, 9, 11, 0.6);
+  background: rgba(9, 9, 11, 0.7);
+  padding: 0 4px;
 }
 
 .dock-tab-btn {
-  flex: 1;
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 10px 6px;
+  padding: 10px 4px;
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--foreground-muted);
@@ -1363,14 +1364,23 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: all 0.15s ease;
+}
+
+.dock-tab-btn span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dock-tab-btn.active {
   color: var(--foreground);
   border-bottom-color: var(--accent-cyan);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .dock-tab-content {

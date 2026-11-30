@@ -213,7 +213,7 @@ function setupGateEventListeners() {
   }
 }
 
-// ── 2. Leaflet Universal Map Setup (ArcGIS Dark Gray Canvas) ─────────────────
+// ── 2. Leaflet Universal Map Setup (CARTO Dark Matter + Resilient Fallback) ──
 
 function initConsoleMap() {
   if (consoleState.map) return;
@@ -223,16 +223,21 @@ function initConsoleMap() {
     attributionControl: false
   }).setView([12.9716, 77.5946], 13);
 
-  // Free ArcGIS Dark Gray Canvas (Base + Labels) - No API Key Required
-  const esriDarkBase = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-    maxZoom: 19
-  });
-  const esriDarkLabels = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
-    maxZoom: 19
+  // Global High-Resolution Dark Basemap (CARTO Dark Matter - Zero missing tiles worldwide)
+  const cartoDark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    subdomains: 'abcd',
+    maxZoom: 20
   });
 
-  esriDarkBase.addTo(consoleState.map);
-  esriDarkLabels.addTo(consoleState.map);
+  // Resilient fallback to OpenStreetMap if tile load ever fails
+  cartoDark.on('tileerror', function(error) {
+    if (error && error.tile && error.coords) {
+      error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
+    }
+  });
+
+  cartoDark.addTo(consoleState.map);
 
   consoleState.anomalyMarkersGroup = L.layerGroup().addTo(consoleState.map);
   consoleState.peerDriversGroup = L.layerGroup().addTo(consoleState.map);

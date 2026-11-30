@@ -179,8 +179,20 @@ function initNavigationTabs() {
 // ── Leaflet Maps Setup (ArcGIS Dark Gray Canvas - 100% Free) ─────────────────
 
 function initMobileMaps() {
-  const esriDarkUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
-  const esriRefUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
+  const cartoTileUrl = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+  const cartoOpts = {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    subdomains: 'abcd',
+    maxZoom: 20
+  };
+
+  function attachResilientFallback(tileLayer) {
+    tileLayer.on('tileerror', function(error) {
+      if (error && error.tile && error.coords) {
+        error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
+      }
+    });
+  }
 
   // 1. Cockpit Mini-Map
   mobileState.miniMap = L.map('mobile-mini-map', {
@@ -192,8 +204,8 @@ function initMobileMaps() {
     doubleClickZoom: false
   }).setView([12.9716, 77.5946], 15);
 
-  L.tileLayer(esriDarkUrl, { maxZoom: 19 }).addTo(mobileState.miniMap);
-  L.tileLayer(esriRefUrl, { maxZoom: 19 }).addTo(mobileState.miniMap);
+  const miniLayer = L.tileLayer(cartoTileUrl, cartoOpts).addTo(mobileState.miniMap);
+  attachResilientFallback(miniLayer);
 
   // 2. Full Universal Map Tab
   mobileState.fullMap = L.map('mobile-full-map', {
@@ -201,8 +213,8 @@ function initMobileMaps() {
     attributionControl: false
   }).setView([12.9716, 77.5946], 14);
 
-  L.tileLayer(esriDarkUrl, { maxZoom: 19 }).addTo(mobileState.fullMap);
-  L.tileLayer(esriRefUrl, { maxZoom: 19 }).addTo(mobileState.fullMap);
+  const fullLayer = L.tileLayer(cartoTileUrl, cartoOpts).addTo(mobileState.fullMap);
+  attachResilientFallback(fullLayer);
 
   mobileState.anomalyMarkersGroup = L.layerGroup().addTo(mobileState.fullMap);
 

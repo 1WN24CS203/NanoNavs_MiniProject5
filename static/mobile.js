@@ -346,6 +346,18 @@ function calculateBearing(lat1, lon1, lat2, lon2) {
   return (theta * toDeg + 360) % 360;
 }
 
+function calculateDistanceM(lat1, lon1, lat2, lon2) {
+  if (lat1 === lat2 && lon1 === lon2) return 0;
+  const R = 6371000;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
 function updateMobileVehicleMarker(lat, lon, heading) {
   const normHeading = Math.round(heading || 0);
 
@@ -613,7 +625,7 @@ function startHardwareSensors() {
     mobileState.geoWatchId = navigator.geolocation.watchPosition(
       onGeolocationUpdate,
       (err) => console.warn('GPS watch error:', err),
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 5000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
     );
   }
 
@@ -637,18 +649,50 @@ function stopHardwareSensors() {
 
 function onDeviceMotion(e) {
   if (!mobileState.tripActive) return;
-  const a = e.accelerationIncludingGravity || e.acceleration;
-  if (!a) return;
 
   mobileState.lastRealMotionTime = Date.now();
 
-  const zG = a.z ? a.z / 9.80665 : 1.0;
-  const xG = a.x ? a.x / 9.80665 : 0.0;
-  const yG = a.y ? a.y / 9.80665 : 0.0;
+  // 1. Prefer linear acceleration without gravity if supported by hardware IMU
+  const lin = e.acceleration;
+  const hasLinear = lin && (lin.x !== null || lin.y !== null || lin.z !== null);
 
-  mobileState.lastMotion = { x: xG, y: yG, z: zG };
-  updateOscilloscope(zG);
-  dispatchSensorPacket(xG, yG, zG);
+  // 2. Raw total acceleration (includes static orientation gravity)
+  const raw = e.accelerationIncludingGravity || e.acceleration;
+  if (!raw) return;
+
+  const rawX = (raw.x || 0) / 9.80665;
+  const rawY = (raw.y || 0) / 9.80665;
+  const rawZ = raw.z !== undefined && raw.z !== null ? raw.z / 9.80665 : 1.0;
+
+  // 3. Adaptive gravity orientation tracker (alpha = 0.94)
+  // Decouples static phone tilt (e.g. resting in bed, propped on dashboard, or pocket bend)
+  if (!mobileState.gravityEst) {
+    mobileState.gravityEst = { x: rawX, y: rawY, z: rawZ };
+  } else {
+    mobileState.gravityEst.x = 0.94 * mobileState.gravityEst.x + 0.06 * rawX;
+    mobileState.gravityEst.y = 0.94 * mobileState.gravityEst.y + 0.06 * rawY;
+    mobileState.gravityEst.z = 0.94 * mobileState.gravityEst.z + 0.06 * rawZ;
+  }
+
+  // 4. Extract true dynamic vertical shock deviation
+  let dynX = 0, dynY = 0, dynZ = 0;
+  if (hasLinear && (Math.abs(lin.x) > 0.02 || Math.abs(lin.y) > 0.02 || Math.abs(lin.z) > 0.02)) {
+    dynX = (lin.x || 0) / 9.80665;
+    dynY = (lin.y || 0) / 9.80665;
+    dynZ = (lin.z || 0) / 9.80665;
+  } else {
+    dynX = rawX - mobileState.gravityEst.x;
+    dynY = rawY - mobileState.gravityEst.y;
+    dynZ = rawZ - mobileState.gravityEst.z;
+  }
+
+  // Baseline vertical G (1.0g resting baseline + dynamic road shock)
+  // If phone is lying or bent statically in bed, dynZ is 0.00g and effectiveZG stays rock-solid at 1.00g
+  const effectiveZG = 1.0 + dynZ;
+
+  mobileState.lastMotion = { x: dynX, y: dynY, z: effectiveZG };
+  updateOscilloscope(effectiveZG);
+  dispatchSensorPacket(dynX, dynY, effectiveZG);
 }
 
 function onDeviceOrientation(e) {
@@ -676,11 +720,65 @@ function onDeviceOrientation(e) {
 function onGeolocationUpdate(pos) {
   if (!mobileState.tripActive) return;
   const { latitude, longitude, speed, altitude, heading, accuracy } = pos.coords;
-  const speedKmh = speed ? Math.round(speed * 3.6) : mobileState.currentSpeed;
+  const acc = accuracy || 50;
 
+  // 1. Live GPS Precision Indicator
+  const accLabel = document.getElementById('gps-accuracy-label');
+  if (accLabel) {
+    if (acc <= 8) {
+      accLabel.innerText = `GPS: 🟢 Precision (±${Math.round(acc)}m)`;
+      accLabel.style.borderColor = 'rgba(16, 185, 129, 0.4)';
+    } else if (acc <= 20) {
+      accLabel.innerText = `GPS: 🟡 Good (±${Math.round(acc)}m)`;
+      accLabel.style.borderColor = 'rgba(245, 158, 11, 0.4)';
+    } else {
+      accLabel.innerText = `GPS: 🔴 Low / Indoor (±${Math.round(acc)}m)`;
+      accLabel.style.borderColor = 'rgba(239, 68, 68, 0.4)';
+    }
+  }
+
+  // 2. High Accuracy Speed Calculation & Jitter Suppression
+  let speedKmh = 0;
+  const now = Date.now();
+  let distMeters = 0;
+
+  if (mobileState.lastGps && mobileState.lastGps.lat) {
+    distMeters = calculateDistanceM(mobileState.lastGps.lat, mobileState.lastGps.lon, latitude, longitude);
+  }
+
+  if (speed !== null && speed !== undefined && !isNaN(speed) && speed >= 0) {
+    speedKmh = Math.round(speed * 3.6);
+  } else if (mobileState.lastGpsTime && mobileState.lastGps && mobileState.lastGps.lat) {
+    const dtSec = (now - mobileState.lastGpsTime) / 1000;
+    // Suppress indoor GPS jitter: movements < 5m with dt < 20s are indoor multipath drift
+    if (dtSec >= 0.5 && distMeters >= 5.0 && acc <= 30) {
+      speedKmh = Math.round((distMeters / dtSec) * 3.6);
+    }
+  }
+
+  // Accumulate audited distance only when vehicle is in motion (>= 8 km/h)
+  if (acc <= 35 && speedKmh >= 8.0 && distMeters > 0 && distMeters < 500) {
+    mobileState.tripDistanceKm = (mobileState.tripDistanceKm || 0) + (distMeters / 1000);
+  }
+
+  mobileState.lastGpsTime = now;
+  mobileState.currentSpeed = speedKmh;
+  document.getElementById('mobile-hud-speed').innerText = speedKmh;
+
+  // 3. Cockpit status label reflecting vehicle movement state
+  const modeLabel = document.getElementById('cockpit-mode-label');
+  if (modeLabel) {
+    if (speedKmh >= 15) {
+      modeLabel.innerText = 'Active Road Telemetry Stream';
+    } else {
+      modeLabel.innerText = 'Vehicle Standby / Stationary (<15 km/h)';
+    }
+  }
+
+  // 4. Heading & Vehicle Marker
   let activeHeading = heading;
-  if (activeHeading === null || activeHeading === undefined || isNaN(activeHeading) || activeHeading === 0) {
-    if (mobileState.lastGps.lat !== latitude || mobileState.lastGps.lon !== longitude) {
+  if (!activeHeading || isNaN(activeHeading)) {
+    if (distMeters >= 5.0) {
       activeHeading = calculateBearing(mobileState.lastGps.lat, mobileState.lastGps.lon, latitude, longitude);
     } else {
       activeHeading = mobileState.lastHeading || 0;
@@ -695,10 +793,6 @@ function onGeolocationUpdate(pos) {
     alt: altitude || 920,
     heading: activeHeading
   };
-
-  mobileState.currentSpeed = speedKmh;
-  document.getElementById('mobile-hud-speed').innerText = speedKmh;
-  document.getElementById('gps-accuracy-label').innerText = `GPS: ±${Math.round(accuracy || 4)}m`;
 
   updateMobileVehicleMarker(latitude, longitude, activeHeading);
 }
@@ -755,7 +849,8 @@ async function streamPacketToServer(frame) {
       body: JSON.stringify(frame)
     });
     const data = await res.json();
-    if (data.detected && data.anomaly) {
+    // HARD GATE: Only register anomalies if actively driving in vehicle (>= 15 km/h)
+    if (data.detected && data.anomaly && mobileState.currentSpeed >= 15.0) {
       handleServerAnomaly(data.anomaly);
     }
   } catch (err) {
@@ -764,23 +859,26 @@ async function streamPacketToServer(frame) {
 }
 
 function handleServerAnomaly(anomaly) {
+  // HARD GATE: Prevent stationary false triggers (e.g. in bedroom, parked, or crawling)
+  if (mobileState.currentSpeed < 15.0) return;
+
   mobileState.anomaliesDetected++;
   mobileState.detectedAnomaliesList.push(anomaly);
 
   // Calibrated ASTM D6433 logarithmic decay normalized by distance driven
   const totalSeverityPoints = mobileState.detectedAnomaliesList.reduce((acc, a) => {
     const sev = a.severity || 'moderate';
-    const weight = sev === 'critical' ? 4 : (sev === 'high' ? 2.5 : 1.5);
+    const weight = sev === 'critical' ? 3.5 : (sev === 'high' ? 2.0 : 1.0);
     return acc + weight;
   }, 0);
 
   // Normalize by audited distance so short drives or isolated bumps don't collapse rating
-  const distanceKm = Math.max(0.5, (mobileState.simIndex > 0 ? (mobileState.simIndex * 0.05) : 0.8));
+  const distanceKm = Math.max(1.0, mobileState.tripDistanceKm || (mobileState.simIndex > 0 ? (mobileState.simIndex * 0.05) : 1.0));
   const defectDensity = totalSeverityPoints / distanceKm;
 
-  // Rating smoothly degrades based on density, calibrated for Indian roads (minimum 45 on city drives)
-  const deduct = Math.min(55, Math.round(8.5 * Math.log1p(defectDensity * 0.4)));
-  const calibratedScore = Math.max(45, 100 - deduct);
+  // Rating smoothly degrades based on density, calibrated for Indian roads (minimum 55 on city drives)
+  const deduct = Math.min(45, Math.round(5.5 * Math.log1p(defectDensity * 0.3)));
+  const calibratedScore = Math.max(55, 100 - deduct);
   mobileState.roadQualityScore = calibratedScore;
 
   const scoreEl = document.getElementById('mobile-hud-score');

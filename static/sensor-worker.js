@@ -17,6 +17,7 @@ let windowBuffer = [];
 let windowSize = 5;
 let cooldownFrames = 0;
 let enableHandlingGuard = true;
+let gravityTracker = { x: 0, y: 0, z: 1.0 };
 
 self.onmessage = function (e) {
   const { type, payload } = e.data;
@@ -79,7 +80,14 @@ function processSensorFrame(rawFrame) {
 
   if (windowBuffer.length < 3) return;
 
-  // 1. Phone-Handling Guard (Review 2 Slide 11)
+  // 1. HARD GATE: Vehicle Motion Gate (Review 2 Slide 10: Minimum 15.0 km/h)
+  // Road hazards (potholes, bumps, cracks) ONLY occur when driving in a vehicle on a road.
+  // Suppresses all detection while stationary in bed, propped on a desk, or parked.
+  if (!frame.speed_kmh || frame.speed_kmh < 15.0) {
+    return;
+  }
+
+  // 2. Phone-Handling Guard (Review 2 Slide 11)
   const gyro = frame.gyroscope;
   if (enableHandlingGuard && gyro) {
     const angularSpeed = Math.sqrt(gyro.x * gyro.x + gyro.y * gyro.y + gyro.z * gyro.z);
@@ -92,23 +100,29 @@ function processSensorFrame(rawFrame) {
     }
   }
 
-  // 2. Pedestrian Walking & Running Gait Filter
-  // Walking and running shake the phone with rhythmic vertical oscillations (< 12 km/h).
-  // Suppress anomaly triggers and notify UI that pedestrian motion is active.
+  // 3. Pedestrian Walking & Running Gait Filter (< 12 km/h)
   if (frame.speed_kmh < SPEED_PEDESTRIAN_MAX_KMH && isPedestrianGait()) {
     self.postMessage({
       type: 'GAIT_DETECTED',
       payload: { speed_kmh: frame.speed_kmh, timestamp: frame.timestamp }
     });
-    return; // Suppress false-positives from pedestrian walking or running
+    return;
   }
 
-  // 3. Vertical G deviation from 1.0g gravity
-  const accel = frame.accelerometer;
-  const vMag = Math.abs(accel.z - 1.0);
+  // 4. Dynamic acceleration decoupled from static phone orientation tilt / bend
+  const ax = frame.accelerometer.x || 0;
+  const ay = frame.accelerometer.y || 0;
+  const az = frame.accelerometer.z !== undefined ? frame.accelerometer.z : 1.0;
 
-  // 4. Vehicle Vibration Noise Gate (Engine rumble and chassis idle hum)
-  // Engine vibrations and coarse asphalt micro-texture fall strictly below 0.18g.
+  gravityTracker.x = 0.94 * gravityTracker.x + 0.06 * ax;
+  gravityTracker.y = 0.94 * gravityTracker.y + 0.06 * ay;
+  gravityTracker.z = 0.94 * gravityTracker.z + 0.06 * az;
+
+  // Dynamic vertical shock (cancels static phone resting tilt)
+  const dynZ = az - gravityTracker.z;
+  const vMag = Math.abs(dynZ);
+
+  // 5. Vehicle Vibration Noise Gate (Engine rumble and chassis idle hum)
   if (vMag < THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR) {
     return; // Normal vehicle vibration floor — ignore
   }

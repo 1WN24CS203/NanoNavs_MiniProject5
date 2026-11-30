@@ -831,7 +831,7 @@ async def start_trip(req: StartTripRequest):
         min_confidence=0.4,
         enable_acoustic=True,
         enable_handling_guard=True,
-        min_speed_kmh=0.0,  # Allow stationary/simulator tests
+        min_speed_kmh=15.0,  # Strict vehicle driving speed gate (>= 15 km/h)
     )
     trip_frames[trip_id] = []
     trip_metadata[trip_id] = {
@@ -867,11 +867,16 @@ async def ingest_sensor_frame(req: FrameDataRequest):
     trip_id = req.trip_id
     detector = trip_detectors.get(trip_id)
     if not detector:
-        # Create ad-hoc detector if not explicitly started
-        detector = AnomalyDetector(window_size=5, min_confidence=0.4, enable_handling_guard=True)
+        # Create ad-hoc detector if not explicitly started (enforces 15 km/h driving speed)
+        detector = AnomalyDetector(window_size=5, min_confidence=0.4, enable_handling_guard=True, min_speed_kmh=15.0)
         trip_detectors[trip_id] = detector
         trip_frames[trip_id] = []
         trip_metadata[trip_id] = {"trip_id": trip_id, "anomalies": [], "start_time": time.time()}
+
+    # HARD GATE: Reject road anomaly detection if vehicle is stationary or moving under 15 km/h
+    # Road anomalies (potholes, bumps) can only physically occur when driving on a road.
+    if req.speed_kmh < 15.0:
+        return {"detected": False, "reason": "vehicle_speed_below_threshold", "speed_kmh": req.speed_kmh}
 
     gps = GPSCoordinate(
         latitude=req.latitude,

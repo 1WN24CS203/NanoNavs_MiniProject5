@@ -336,6 +336,45 @@ function initConsoleMap() {
 
   consoleState.anomalyMarkersGroup = L.layerGroup().addTo(consoleState.map);
   consoleState.peerDriversGroup = L.layerGroup().addTo(consoleState.map);
+
+  // Immediately center map on user's current GPS location
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        consoleState.userLocation = { lat: latitude, lon: longitude };
+        if (consoleState.map) {
+          consoleState.map.setView([latitude, longitude], 14, { animate: true });
+          renderUserLocationBeacon(latitude, longitude, accuracy);
+        }
+      },
+      (err) => {
+        console.warn('Console GPS locating deferred:', err.message);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  }
+}
+
+function renderUserLocationBeacon(lat, lon, accuracy) {
+  if (!consoleState.map) return;
+  if (consoleState.userLocationMarker) {
+    consoleState.map.removeLayer(consoleState.userLocationMarker);
+  }
+  const beaconIcon = L.divIcon({
+    className: 'console-user-beacon',
+    html: `
+      <div style="position: relative; width: 26px; height: 26px;">
+        <div style="position: absolute; width: 26px; height: 26px; border-radius: 50%; background: rgba(6, 182, 212, 0.25); animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+        <div style="position: absolute; top: 4px; left: 4px; width: 18px; height: 18px; border-radius: 50%; background: #06b6d4; border: 2.5px solid #ffffff; box-shadow: 0 0 12px rgba(6, 182, 212, 0.9);"></div>
+      </div>
+    `,
+    iconSize: [26, 26],
+    iconAnchor: [13, 13]
+  });
+  consoleState.userLocationMarker = L.marker([lat, lon], { icon: beaconIcon })
+    .bindPopup(`<div style="font-family: inherit; font-size: 0.85rem;"><strong style="color:#06b6d4;">Your Current Location</strong><br><span style="color:#64748b; font-size:0.75rem;">GPS Fix Accuracy: ±${Math.round(accuracy || 10)}m</span></div>`)
+    .addTo(consoleState.map);
 }
 
 // ── 3. Database Engine & System Stats ────────────────────────────────────────
@@ -796,7 +835,28 @@ function initDockControls() {
     });
   }
   document.getElementById('ctrl-center-btn').addEventListener('click', () => {
-    if (consoleState.map) consoleState.map.setView([12.9716, 77.5946], 13);
+    if (!consoleState.map) return;
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const { latitude, longitude, accuracy } = pos.coords;
+          consoleState.userLocation = { lat: latitude, lon: longitude };
+          consoleState.map.setView([latitude, longitude], 15, { animate: true });
+          renderUserLocationBeacon(latitude, longitude, accuracy);
+          showToast(`Centered on current location (±${Math.round(accuracy || 5)}m)`);
+        },
+        () => {
+          if (consoleState.userLocation) {
+            consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
+          } else {
+            consoleState.map.setView([12.9716, 77.5946], 13);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    } else if (consoleState.userLocation) {
+      consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
+    }
   });
   document.getElementById('ctrl-refresh-btn').addEventListener('click', () => {
     fetchUniversalDefects();
@@ -925,12 +985,38 @@ function initSSE() {
   }
 }
 
+function playNotificationChime(type) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    if (type === 'critical') {
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(440, ctx.currentTime + 0.22);
+    } else {
+      osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.18);
+    }
+    gain.gain.setValueAtTime(0.10, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.22);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.22);
+  } catch (e) {}
+}
+
 function initWebSocket() {
   const loc = window.location;
   const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${wsProto}//${loc.host}/ws?client_id=console_${Math.random().toString(36).substring(2, 7)}&role=staff`;
 
   try {
+    if (consoleState.ws) {
+      try { consoleState.ws.close(); } catch(err) {}
+    }
     consoleState.ws = new WebSocket(wsUrl);
     
     consoleState.ws.onopen = () => {
@@ -947,6 +1033,8 @@ function initWebSocket() {
 
     consoleState.ws.onclose = () => {
       consoleState.wsConnected = false;
+      setSyncBadge(false, 'Sync Reconnecting...');
+      setTimeout(initWebSocket, 2500);
     };
 
     consoleState.ws.onerror = () => {
@@ -983,6 +1071,8 @@ function handleLiveEvent(msg) {
     filterAndRenderDefects();
     syncDefectsOnMap([anom], true); // Pulse this specific marker!
     fetchPlatformStats();
+    showToast(`🚨 New Road Hazard: ${anom.severity.toUpperCase()} ${anom.anomaly_type.replace('_', ' ')} (${anom.address || 'Road'})`);
+    playNotificationChime(anom.severity);
   } else if (msg.type === 'ANOMALY_VERIFIED') {
     const anom = consoleState.anomalies.find((a) => a.anomaly_id === msg.anomaly_id);
     if (anom) {
@@ -990,6 +1080,7 @@ function handleLiveEvent(msg) {
       anom.status = 'verified';
       filterAndRenderDefects();
       syncDefectsOnMap([anom], true);
+      showToast(`✅ Hazard Verified: ${msg.anomaly_id} (${anom.verified_count} passes)`);
     }
     fetchPlatformStats();
   } else if (msg.type === 'ANOMALY_RESOLVED') {
@@ -1001,11 +1092,21 @@ function handleLiveEvent(msg) {
     consoleState.anomalies = consoleState.anomalies.filter((a) => a.anomaly_id !== msg.anomaly_id);
     filterAndRenderDefects();
     fetchPlatformStats();
+    showToast(`🔧 Hazard Resolved: ${msg.anomaly_id}`);
   } else if (msg.type === 'DRIVER_MOVED' || msg.type === 'DRIVER_DISCONNECTED') {
+    fetchActiveFleetDrivers();
+  } else if (msg.type === 'TRIP_STARTED') {
+    showToast(`🚗 Driver Active: Trip ${msg.trip_id} started (${msg.route_name || 'Active Road'})`);
+    fetchActiveFleetDrivers();
+    fetchPlatformStats();
+  } else if (msg.type === 'TRIP_ENDED') {
+    showToast(`🏁 Trip Concluded: Quality Score ${msg.road_quality_score}/100 • ${msg.distance_km} km`);
+    fetchPlatformStats();
     fetchActiveFleetDrivers();
   } else if (msg.type === 'COMPLAINT_FILED') {
     fetchActionTickets();
     fetchPlatformStats();
+    showToast(`📋 Action Ticket Filed: ${msg.ticket ? msg.ticket.ticket_id : 'Repair Dispatch'}`);
   }
 }
 
@@ -1032,11 +1133,18 @@ function startDeltaSyncPolling() {
           filterAndRenderDefects();
           syncDefectsOnMap(data.anomalies, true);
           fetchPlatformStats();
+
+          const first = data.anomalies[0];
+          showToast(`⚡ Synced: ${first.severity.toUpperCase()} ${first.anomaly_type.replace('_', ' ')}`);
+          playNotificationChime(first.severity);
         }
         if (data.server_time) consoleState.lastSyncTime = data.server_time;
       }
+      // Periodically refresh active fleet units and stats timer-to-timer
+      fetchActiveFleetDrivers();
+      fetchPlatformStats();
     } catch (e) {
       // Offline or transient network issue
     }
-  }, 3500);
+  }, 3000);
 }

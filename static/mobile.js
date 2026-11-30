@@ -1178,9 +1178,27 @@ function initActionListeners() {
     });
   }
 
-  // Re-center Map button
+  // Re-center Map button (Center on Current Location)
   document.getElementById('btn-map-recenter').addEventListener('click', () => {
-    if (mobileState.fullMap) {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          mobileState.lastGps.lat = pos.coords.latitude;
+          mobileState.lastGps.lon = pos.coords.longitude;
+          if (mobileState.fullMap) {
+            mobileState.fullMap.setView([pos.coords.latitude, pos.coords.longitude], 16, { animate: true });
+          }
+          updateMobileVehicleMarker(pos.coords.latitude, pos.coords.longitude, mobileState.lastHeading || 0);
+          showMobileToast(`Centered on current location (±${Math.round(pos.coords.accuracy || 5)}m)`);
+        },
+        () => {
+          if (mobileState.fullMap) {
+            mobileState.fullMap.setView([mobileState.lastGps.lat, mobileState.lastGps.lon], 16, { animate: true });
+          }
+        },
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    } else if (mobileState.fullMap) {
       mobileState.fullMap.setView([mobileState.lastGps.lat, mobileState.lastGps.lon], 16, { animate: true });
     }
   });

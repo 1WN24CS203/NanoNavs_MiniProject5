@@ -1,0 +1,1003 @@
+"""
+NanoNavs Road Intelligence — Test Suite
+
+Comprehensive tests covering:
+  1. Data model serialisation and validation
+  2. Anomaly detection accuracy and classification
+  3. Sensor data generation consistency
+  4. Report generation and quality scoring
+  5. Edge cases and error handling
+  6. CSV analysis pipeline
+
+Run:
+    cd agents/nanonavs-road-anomaly
+    pytest tests/ -v
+"""
+
+import json
+import os
+import sys
+import time
+
+import pytest
+
+# Ensure project root is importable
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from models import (
+    AccelerometerReading,
+    AcousticReading,
+    AnomalyType,
+    DetectedAnomaly,
+    GPSCoordinate,
+    GyroscopeReading,
+    IncidentReport,
+    SensorFrame,
+    SeverityLevel,
+)
+from detector import AnomalyDetector
+from sensor_data import BENGALURU_ROUTES, generate_route_data, generate_sample_csv
+from report_generator import ReportGenerator
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 1. DATA MODEL TESTS
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestGPSCoordinate:
+    def test_to_dict(self):
+        gps = GPSCoordinate(latitude=12.9716, longitude=77.5946, altitude_m=920.5)
+        d = gps.to_dict()
+        assert d["latitude"] == 12.9716
+        assert d["longitude"] == 77.5946
+        assert d["altitude_m"] == 920.5
+
+    def test_str_representation(self):
+        gps = GPSCoordinate(latitude=12.9716, longitude=77.5946)
+        s = str(gps)
+        assert "12.971600" in s
+        assert "77.594600" in s
+
+
+class TestAccelerometerReading:
+    def test_vertical_magnitude_smooth_road(self):
+        reading = AccelerometerReading(x=0.0, y=0.0, z=1.0, timestamp=0.0)
+        assert reading.vertical_magnitude == pytest.approx(0.0, abs=0.001)
+
+    def test_vertical_magnitude_pothole(self):
+        reading = AccelerometerReading(x=0.0, y=0.0, z=1.8, timestamp=0.0)
+        assert reading.vertical_magnitude == pytest.approx(0.8, abs=0.001)
+
+    def test_total_magnitude(self):
+        reading = AccelerometerReading(x=0.0, y=0.0, z=1.0, timestamp=0.0)
+        assert reading.total_magnitude == pytest.approx(1.0, abs=0.001)
+
+    def test_serialisation(self):
+        reading = AccelerometerReading(x=0.1, y=-0.2, z=1.5, timestamp=100.0)
+        d = reading.to_dict()
+        assert "vertical_magnitude" in d
+        assert d["z"] == 1.5
+
+
+class TestDetectedAnomaly:
+    def test_default_id_generation(self):
+        a1 = DetectedAnomaly()
+        a2 = DetectedAnomaly()
+        assert a1.anomaly_id != a2.anomaly_id
+
+    def test_serialisation(self):
+        anomaly = DetectedAnomaly(
+            anomaly_type=AnomalyType.POTHOLE,
+            severity=SeverityLevel.HIGH,
+            confidence=0.85,
+            location=GPSCoordinate(12.9, 77.6),
+        )
+        d = anomaly.to_dict()
+        assert d["anomaly_type"] == "pothole"
+        assert d["severity"] == "high"
+        assert d["confidence"] == 0.85
+
+
+class TestIncidentReport:
+    def test_default_report_id(self):
+        report = IncidentReport()
+        assert report.report_id.startswith("RPT-")
+
+    def test_serialisation_empty(self):
+        report = IncidentReport(route_name="Test Route")
+        d = report.to_dict()
+        assert d["anomaly_count"] == 0
+        assert d["route_name"] == "Test Route"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 2. ANOMALY DETECTOR TESTS
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestAnomalyDetector:
+    @staticmethod
+    def _make_frame(z_value: float, frame_index: int = 0, speed: float = 40.0) -> SensorFrame:
+        """Helper to create a SensorFrame with a specific Z-axis value."""
+        return SensorFrame(
+            frame_id=f"F-{frame_index:04d}",
+            timestamp=1000.0 + frame_index * 0.1,
+            gps=GPSCoordinate(12.9 + frame_index * 0.0001, 77.6),
+            accelerometer=AccelerometerReading(
+                x=0.0, y=0.0, z=z_value, timestamp=1000.0 + frame_index * 0.1
+            ),
+            acoustic=AcousticReading(
+                decibel_level=50.0, dominant_frequency_hz=200.0,
+                timestamp=1000.0 + frame_index * 0.1,
+            ),
+            vehicle_speed_kmh=speed,
+        )
+
+    def test_smooth_road_no_detections(self):
+        """Smooth road (Z ≈ 1.0g) should produce zero detections."""
+        detector = AnomalyDetector()
+        frames = [self._make_frame(1.0 + i * 0.001, i) for i in range(20)]
+        detections = detector.process_batch(frames)
+        assert len(detections) == 0
+
+    def test_pothole_detection(self):
+        """Large Z-spike should be detected as a pothole."""
+        detector = AnomalyDetector(window_size=5, min_confidence=0.3)
+
+        # Build smooth baseline then inject spike
+        frames = [self._make_frame(1.0, i) for i in range(10)]
+        frames.append(self._make_frame(1.8, 10))  # Pothole spike
+        frames.extend([self._make_frame(1.0, i) for i in range(11, 20)])
+
+        detections = detector.process_batch(frames)
+        assert len(detections) >= 1
+        assert any(d.anomaly_type == AnomalyType.POTHOLE for d in detections)
+
+    def test_crack_detection(self):
+        """Moderate Z-deviation should be detected as a crack."""
+        detector = AnomalyDetector(window_size=5, min_confidence=0.3)
+
+        frames = [self._make_frame(1.0, i) for i in range(10)]
+        frames.append(self._make_frame(1.2, 10))  # Crack-level spike
+        frames.extend([self._make_frame(1.0, i) for i in range(11, 20)])
+
+        detections = detector.process_batch(frames)
+        # Should detect as crack or similar minor anomaly
+        assert len(detections) >= 1
+
+    def test_confidence_threshold_filtering(self):
+        """Detections below min_confidence should be filtered out."""
+        detector_strict = AnomalyDetector(min_confidence=0.9)
+        detector_loose = AnomalyDetector(min_confidence=0.2)
+
+        frames = [self._make_frame(1.0, i) for i in range(10)]
+        frames.append(self._make_frame(1.2, 10))  # Marginal spike
+        frames.extend([self._make_frame(1.0, i) for i in range(11, 20)])
+
+        strict_detections = detector_strict.process_batch(frames)
+        loose_detections = detector_loose.process_batch(frames)
+
+        assert len(strict_detections) <= len(loose_detections)
+
+    def test_cooldown_prevents_duplicate(self):
+        """Cooldown mechanism should prevent double-triggering."""
+        detector = AnomalyDetector(window_size=3, min_confidence=0.3)
+
+        frames = [self._make_frame(1.0, i) for i in range(5)]
+        # Two adjacent spikes should count as one event
+        frames.append(self._make_frame(1.8, 5))
+        frames.append(self._make_frame(1.7, 6))
+        frames.extend([self._make_frame(1.0, i) for i in range(7, 15)])
+
+        detections = detector.process_batch(frames)
+        # Should be 1 detection, not 2 (cooldown active)
+        assert len(detections) == 1
+
+    def test_reset_clears_state(self):
+        """Reset should clear internal state for a new route."""
+        detector = AnomalyDetector()
+        frames = [self._make_frame(1.8, i) for i in range(10)]
+        detector.process_batch(frames)
+
+        detector.reset()
+        assert len(detector._window) == 0
+        assert len(detector._detections) == 0
+
+    def test_batch_vs_sequential(self):
+        """Batch processing should produce same results as sequential."""
+        frames = [self._make_frame(1.0, i) for i in range(10)]
+        frames.append(self._make_frame(1.8, 10))
+        frames.extend([self._make_frame(1.0, i) for i in range(11, 20)])
+
+        detector1 = AnomalyDetector(min_confidence=0.3)
+        batch_results = detector1.process_batch(frames)
+
+        detector2 = AnomalyDetector(min_confidence=0.3)
+        sequential_results = []
+        for f in frames:
+            d = detector2.process_frame(f)
+            if d:
+                sequential_results.append(d)
+
+        assert len(batch_results) == len(sequential_results)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 3. SENSOR DATA GENERATION TESTS
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestSensorDataGeneration:
+    def test_default_generation(self):
+        """Default generation should produce valid frames."""
+        frames, metadata = generate_route_data()
+        assert len(frames) == 200
+        assert metadata["injected_anomaly_count"] > 0
+
+    def test_all_routes_generate(self):
+        """All predefined routes should generate data successfully."""
+        for route_key in BENGALURU_ROUTES:
+            frames, metadata = generate_route_data(route_key=route_key, num_frames=50)
+            assert len(frames) == 50
+            assert "ground_truth" in metadata
+
+    def test_reproducibility(self):
+        """Same seed should produce identical data."""
+        frames1, _ = generate_route_data(seed=123, num_frames=50)
+        frames2, _ = generate_route_data(seed=123, num_frames=50)
+
+        for f1, f2 in zip(frames1, frames2):
+            assert f1.accelerometer.z == f2.accelerometer.z
+            assert f1.gps.latitude == f2.gps.latitude
+
+    def test_different_seeds_different_data(self):
+        """Different seeds should produce different data."""
+        frames1, _ = generate_route_data(seed=1, num_frames=50)
+        frames2, _ = generate_route_data(seed=2, num_frames=50)
+
+        z_values1 = [f.accelerometer.z for f in frames1]
+        z_values2 = [f.accelerometer.z for f in frames2]
+        assert z_values1 != z_values2
+
+    def test_gps_interpolation(self):
+        """GPS coordinates should progress from start to end of route."""
+        frames, _ = generate_route_data(
+            route_key="silk-board-to-marathahalli", num_frames=100
+        )
+        route = BENGALURU_ROUTES["silk-board-to-marathahalli"]
+
+        first_lat = frames[0].gps.latitude
+        last_lat = frames[-1].gps.latitude
+
+        # Should be roughly between start and end latitudes
+        assert abs(first_lat - route["start"][0]) < 0.01
+        assert abs(last_lat - route["end"][0]) < 0.01
+
+    def test_anomaly_density(self):
+        """Higher density should inject more anomalies."""
+        _, meta_low = generate_route_data(anomaly_density=0.02, num_frames=200)
+        _, meta_high = generate_route_data(anomaly_density=0.20, num_frames=200)
+
+        assert meta_high["injected_anomaly_count"] > meta_low["injected_anomaly_count"]
+
+    def test_csv_generation(self):
+        """CSV output should be valid and contain expected columns."""
+        csv = generate_sample_csv(num_frames=50)
+        lines = csv.strip().split("\n")
+        assert len(lines) == 51  # Header + 50 data rows
+
+        header = lines[0]
+        assert "frame_id" in header
+        assert "accel_z" in header
+        assert "latitude" in header
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 4. REPORT GENERATOR TESTS
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestReportGenerator:
+    def test_empty_anomalies(self):
+        """Report with no anomalies should have quality score 100."""
+        gen = ReportGenerator()
+        report = gen.generate(
+            anomalies=[],
+            route_name="Test Route",
+            total_distance_km=10.0,
+            total_frames=100,
+        )
+        assert report.road_quality_score == 100.0
+        assert "No anomalies" in report.summary
+
+    def test_quality_score_decreases_with_severity(self):
+        """More severe anomalies should lower the quality score."""
+        gen = ReportGenerator()
+
+        low_anomalies = [
+            DetectedAnomaly(severity=SeverityLevel.LOW, confidence=0.5)
+            for _ in range(3)
+        ]
+        high_anomalies = [
+            DetectedAnomaly(severity=SeverityLevel.CRITICAL, confidence=0.9)
+            for _ in range(3)
+        ]
+
+        report_low = gen.generate(low_anomalies, total_distance_km=10.0, total_frames=100)
+        report_high = gen.generate(high_anomalies, total_distance_km=10.0, total_frames=100)
+
+        assert report_low.road_quality_score > report_high.road_quality_score
+
+    def test_summary_contains_route_info(self):
+        """Summary should mention the route name."""
+        gen = ReportGenerator()
+        report = gen.generate(
+            anomalies=[DetectedAnomaly(
+                anomaly_type=AnomalyType.POTHOLE,
+                severity=SeverityLevel.HIGH,
+                confidence=0.8,
+                peak_vertical_g=0.6,
+                location=GPSCoordinate(12.9, 77.6),
+            )],
+            route_name="Silk Board to Marathahalli",
+            total_distance_km=11.8,
+            total_frames=200,
+        )
+        assert "Silk Board" in report.summary
+
+    def test_report_serialisation_roundtrip(self):
+        """Report should survive JSON serialisation."""
+        gen = ReportGenerator()
+        report = gen.generate(
+            anomalies=[DetectedAnomaly(
+                anomaly_type=AnomalyType.CRACK,
+                severity=SeverityLevel.LOW,
+                confidence=0.5,
+            )],
+            route_name="Test",
+            total_frames=50,
+        )
+        json_str = json.dumps(report.to_dict())
+        parsed = json.loads(json_str)
+        assert parsed["anomaly_count"] == 1
+        assert parsed["route_name"] == "Test"
+
+    def test_ai_narrative_without_key(self):
+        """Without API key, AI narrative should be empty string."""
+        # Ensure no key is set
+        old_key = os.environ.pop("GEMINI_API_KEY", None)
+        try:
+            gen = ReportGenerator()
+            report = gen.generate(anomalies=[], route_name="Test", total_frames=10)
+            assert report.ai_narrative == ""
+        finally:
+            if old_key:
+                os.environ["GEMINI_API_KEY"] = old_key
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 5. END-TO-END PIPELINE TEST
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestEndToEndPipeline:
+    def test_full_pipeline(self):
+        """Full pipeline: generate → detect → report should work end-to-end."""
+        # Generate
+        frames, metadata = generate_route_data(
+            route_key="silk-board-to-marathahalli",
+            num_frames=200,
+            anomaly_density=0.08,
+            seed=42,
+        )
+
+        # Detect
+        detector = AnomalyDetector(window_size=5, min_confidence=0.4)
+        detections = detector.process_batch(frames)
+
+        # Report
+        gen = ReportGenerator()
+        report = gen.generate(
+            anomalies=detections,
+            route_name="Silk Board → Marathahalli",
+            total_distance_km=11.8,
+            total_frames=len(frames),
+        )
+
+        # Validate
+        assert len(frames) == 200
+        assert len(detections) > 0
+        assert report.road_quality_score >= 0
+        assert report.road_quality_score <= 100
+        assert report.report_id.startswith("RPT-")
+        assert len(report.summary) > 50
+
+    def test_pipeline_all_routes(self):
+        """Pipeline should work for every predefined route."""
+        for route_key, route_info in BENGALURU_ROUTES.items():
+            frames, meta = generate_route_data(route_key=route_key, num_frames=100)
+            detector = AnomalyDetector()
+            detections = detector.process_batch(frames)
+            gen = ReportGenerator()
+            report = gen.generate(
+                anomalies=detections,
+                route_name=route_info["name"],
+                total_distance_km=route_info["distance_km"],
+                total_frames=len(frames),
+            )
+            assert report.road_quality_score >= 0
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 6. EDGE CASE TESTS
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestEdgeCases:
+    def test_single_frame(self):
+        """Detector should handle a single frame without crashing."""
+        detector = AnomalyDetector()
+        frame = SensorFrame(
+            frame_id="F-0001",
+            timestamp=1000.0,
+            gps=GPSCoordinate(12.9, 77.6),
+            accelerometer=AccelerometerReading(0, 0, 1.0, 1000.0),
+            vehicle_speed_kmh=30.0,
+        )
+        result = detector.process_frame(frame)
+        assert result is None  # Not enough data for detection
+
+    def test_zero_distance_report(self):
+        """Report generator should handle zero distance gracefully."""
+        gen = ReportGenerator()
+        report = gen.generate(
+            anomalies=[DetectedAnomaly(severity=SeverityLevel.HIGH, confidence=0.8)],
+            total_distance_km=0.0,
+            total_frames=10,
+        )
+        assert report.road_quality_score >= 0
+
+    def test_very_high_anomaly_count(self):
+        """Should handle large numbers of anomalies."""
+        anomalies = [
+            DetectedAnomaly(
+                anomaly_type=AnomalyType.POTHOLE,
+                severity=SeverityLevel.CRITICAL,
+                confidence=0.9,
+            )
+            for _ in range(100)
+        ]
+        gen = ReportGenerator()
+        report = gen.generate(anomalies, total_distance_km=5.0, total_frames=1000)
+        assert report.road_quality_score == 0.0  # Should bottom out
+
+    def test_no_acoustic_data(self):
+        """Detector should work without acoustic sensors."""
+        detector = AnomalyDetector(enable_acoustic=False)
+        frames = []
+        for i in range(15):
+            z = 1.0 if i != 10 else 1.8
+            frames.append(SensorFrame(
+                frame_id=f"F-{i}",
+                timestamp=1000.0 + i * 0.1,
+                gps=GPSCoordinate(12.9, 77.6),
+                accelerometer=AccelerometerReading(0, 0, z, 1000.0 + i * 0.1),
+                vehicle_speed_kmh=35.0,
+                # No acoustic data
+            ))
+        detections = detector.process_batch(frames)
+        assert len(detections) >= 1
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 7. PHONE-HANDLING GUARD & EXTENDED DATA MODELS
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestPhoneHandlingGuard:
+    def test_gyroscope_reading_model(self):
+        gyro = GyroscopeReading(x=1.2, y=1.5, z=2.0, timestamp=1000.0)
+        d = gyro.to_dict()
+        assert d["x"] == 1.2
+        assert d["y"] == 1.5
+        assert d["z"] == 2.0
+        assert gyro.angular_speed > 2.5
+
+    def test_phone_handling_suppresses_false_pothole(self):
+        """Sudden angular velocity (e.g. picking up phone) must suppress false pothole detection."""
+        detector = AnomalyDetector(enable_handling_guard=True)
+
+        frames = []
+        for i in range(10):
+            timestamp = 1000.0 + i * 0.1
+            if i == 5:
+                z = 1.9
+                gyro = GyroscopeReading(x=2.5, y=2.0, z=1.8, timestamp=timestamp)
+            else:
+                z = 1.0
+                gyro = GyroscopeReading(x=0.01, y=0.01, z=0.01, timestamp=timestamp)
+
+            frames.append(
+                SensorFrame(
+                    frame_id=f"FH-{i}",
+                    timestamp=timestamp,
+                    gps=GPSCoordinate(12.9, 77.6),
+                    accelerometer=AccelerometerReading(0, 0, z, timestamp),
+                    gyroscope=gyro,
+                    vehicle_speed_kmh=40.0,
+                )
+            )
+
+        detections = detector.process_batch(frames)
+        assert len(detections) == 0
+
+    def test_genuine_pothole_with_stable_phone_detected(self):
+        """When phone is securely mounted (low angular rate), pothole spike should be detected."""
+        detector = AnomalyDetector(enable_handling_guard=True)
+
+        frames = []
+        for i in range(10):
+            timestamp = 1000.0 + i * 0.1
+            z = 1.9 if i == 5 else 1.0
+            gyro = GyroscopeReading(x=0.05, y=0.05, z=0.05, timestamp=timestamp)
+
+            frames.append(
+                SensorFrame(
+                    frame_id=f"FG-{i}",
+                    timestamp=timestamp,
+                    gps=GPSCoordinate(12.9, 77.6),
+                    accelerometer=AccelerometerReading(0, 0, z, timestamp),
+                    gyroscope=gyro,
+                    vehicle_speed_kmh=40.0,
+                )
+            )
+
+        detections = detector.process_batch(frames)
+        assert len(detections) >= 1
+        assert detections[0].anomaly_type == AnomalyType.POTHOLE
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 8. CUSTOM UNRESTRICTED WORLDWIDE ROUTING
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestCustomRouteGeneration:
+    def test_haversine_distance(self):
+        from sensor_data import haversine_distance_km
+        dist = haversine_distance_km(12.9716, 77.5946, 12.2958, 76.6394)
+        assert 125.0 < dist < 150.0
+
+    def test_generate_custom_route_data_anywhere(self):
+        from sensor_data import generate_custom_route_data
+        start = (40.7128, -74.0060)
+        end = (40.7589, -73.9851)
+        frames, meta = generate_custom_route_data(
+            start_coord=start,
+            end_coord=end,
+            route_name="NYC Broadway",
+            num_frames=50,
+            anomaly_density=0.10,
+        )
+        assert len(frames) == 50
+        assert meta["distance_km"] > 0
+        assert meta["injected_anomaly_count"] >= 1
+        assert frames[0].gps.latitude == pytest.approx(40.7128, abs=0.001)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 9. UNIVERSAL DATABASE & REAL-TIME PERSISTENCE
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestUniversalDatabase:
+    def test_insert_and_crowd_verification(self):
+        import database
+        anomaly = DetectedAnomaly(
+            anomaly_type=AnomalyType.POTHOLE,
+            severity=SeverityLevel.CRITICAL,
+            confidence=0.88,
+            location=GPSCoordinate(latitude=12.9412, longitude=77.5658),
+            peak_vertical_g=1.85,
+            description="BMSCE pothole test",
+        )
+        rec, is_new = database.insert_or_update_anomaly(anomaly)
+        assert "anomaly_id" in rec
+
+        anomaly2 = DetectedAnomaly(
+            anomaly_type=AnomalyType.POTHOLE,
+            severity=SeverityLevel.CRITICAL,
+            confidence=0.90,
+            location=GPSCoordinate(latitude=12.94125, longitude=77.56585),
+            peak_vertical_g=1.90,
+            description="BMSCE duplicate hit",
+        )
+        rec2, is_new2 = database.insert_or_update_anomaly(anomaly2)
+        assert is_new2 is False
+        assert rec2["verified_count"] >= 2
+        assert rec2["status"] == "verified"
+
+    def test_trip_save_and_stats(self):
+        import database
+        trip = database.save_trip(
+            trip_id=f"TRIP-TEST-{os.getpid()}",
+            user_id="test_driver",
+            route_name="Test Avenue",
+            start_lat=12.91,
+            start_lon=77.62,
+            end_lat=12.93,
+            end_lon=77.63,
+            distance_km=4.5,
+            duration_sec=300,
+            frames_count=100,
+            anomaly_count=2,
+            road_quality_score=92.5,
+            summary="Smooth road test",
+        )
+        assert trip["trip_id"].startswith("TRIP-TEST-")
+
+        stats = database.get_stats()
+        assert stats["total_anomalies"] > 0
+        assert stats["total_trips"] > 0
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 10. FASTAPI & REAL-TIME WEBSOCKET API TESTS
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestUniversalApiEndpoints:
+    @pytest.fixture(autouse=True)
+    def setup_client(self):
+        from starlette.testclient import TestClient
+        from server import app
+        self.client = TestClient(app)
+
+    def test_config_endpoint(self):
+        resp = self.client.get("/api/config")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "server_ip" in data
+        assert "mobile_url" in data
+        assert data["port"] == 8000
+
+    def test_anomalies_and_filtering(self):
+        resp = self.client.get("/api/anomalies?limit=10")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["count"] > 0
+        assert "anomalies" in data
+
+    def test_route_calculation_endpoint(self):
+        resp = self.client.get("/api/route?start_lat=12.9412&start_lon=77.5658&end_lat=12.9173&end_lon=77.6230")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "ok"
+        assert data["distance_km"] > 0
+        assert len(data["coordinates"]) >= 2
+
+    def test_trip_lifecycle_api(self):
+        start_resp = self.client.post("/api/trip/start", json={
+            "trip_id": f"TEST-TRIP-LIFECYCLE-{os.getpid()}",
+            "user_id": "test_driver_007",
+            "route_name": "Test Lifecycle Route",
+            "start_lat": 12.94,
+            "start_lon": 77.56,
+            "end_lat": 12.91,
+            "end_lon": 77.62,
+        })
+        assert start_resp.status_code == 200
+        assert start_resp.json()["status"] == "started"
+
+        frame_resp = self.client.post("/api/trip/frame", json={
+            "trip_id": f"TEST-TRIP-LIFECYCLE-{os.getpid()}",
+            "timestamp": 1700000000.0,
+            "latitude": 12.935,
+            "longitude": 77.585,
+            "accel_x": 0.02,
+            "accel_y": 0.02,
+            "accel_z": 1.85,
+            "speed_kmh": 35.0,
+            "decibel_level": 82.0,
+        })
+        assert frame_resp.status_code == 200
+
+        end_resp = self.client.post("/api/trip/end", json={
+            "trip_id": f"TEST-TRIP-LIFECYCLE-{os.getpid()}",
+            "distance_km": 5.2,
+            "duration_sec": 420.0,
+            "route_name": "Test Lifecycle Route",
+        })
+        assert end_resp.status_code == 200
+        end_data = end_resp.json()
+        assert end_data["status"] == "completed"
+        assert "road_quality_score" in end_data["report"]
+        assert "points_earned" in end_data
+
+
+class TestAuthenticationAndSecurity:
+    """Tests signup, login, session token verification, and intruder guards."""
+
+    @classmethod
+    def setup_class(cls):
+        from starlette.testclient import TestClient
+        from server import app
+        cls.client = TestClient(app)
+
+    def test_signup_login_lifecycle(self):
+        unique_user = f"pilot_{os.getpid()}_{int(time.time())}"
+        # 1. Signup
+        signup_resp = self.client.post("/api/auth/signup", json={
+            "username": unique_user,
+            "email": f"{unique_user}@nanonavs.org",
+            "password": "secure_password_99",
+            "full_name": "Test Pilot Driver",
+            "role": "driver"
+        })
+        assert signup_resp.status_code == 200
+        signup_data = signup_resp.json()
+        assert "token" in signup_data
+        assert signup_data["user"]["points_balance"] == 5 # Single-digit welcome bonus
+        token = signup_data["token"]
+
+        # 2. Check /api/auth/me with Bearer token
+        me_resp = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert me_resp.status_code == 200
+        assert me_resp.json()["user"]["username"] == unique_user
+
+        # 3. Login with credentials
+        login_resp = self.client.post("/api/auth/login", json={
+            "username_or_email": unique_user,
+            "password": "secure_password_99"
+        })
+        assert login_resp.status_code == 200
+        assert "token" in login_resp.json()
+
+        # 4. Reject invalid password
+        bad_login = self.client.post("/api/auth/login", json={
+            "username_or_email": unique_user,
+            "password": "wrong_password_here"
+        })
+        assert bad_login.status_code == 401
+
+        # 5. Reject unauthenticated access to /api/auth/me
+        unauth_resp = self.client.get("/api/auth/me")
+        assert unauth_resp.status_code == 401
+
+
+class TestRewardsAndCouponsMarketplace:
+    """Tests NanoPoints rewards, coupon catalog, redemption, and wallet vouchers."""
+
+    @classmethod
+    def setup_class(cls):
+        from starlette.testclient import TestClient
+        from server import app
+        cls.client = TestClient(app)
+
+    def test_coupon_catalog_and_redemption(self):
+        # 1. List available marketplace coupons
+        cat_resp = self.client.get("/api/rewards/coupons")
+        assert cat_resp.status_code == 200
+        coupons = cat_resp.json()["coupons"]
+        assert len(coupons) >= 5
+
+        # 2. Create rich driver with points
+        driver_id = f"shopper_{os.getpid()}_{int(time.time())}"
+        signup_resp = self.client.post("/api/auth/signup", json={
+            "username": driver_id,
+            "email": f"{driver_id}@fuel.org",
+            "password": "shopper_pass",
+            "full_name": "Loyal Road Contributor",
+        })
+        token = signup_resp.json()["token"]
+        user_id = signup_resp.json()["user"]["user_id"]
+
+        # Award additional points for testing
+        import database
+        database.award_user_points(user_id, 300, "Trip Contribution")
+
+        # 3. Redeem coupon
+        target_coupon = coupons[0] # Affordable coupon
+        redeem_resp = self.client.post(
+            "/api/rewards/redeem",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"coupon_id": target_coupon["coupon_id"]}
+        )
+        assert redeem_resp.status_code == 200
+        red_data = redeem_resp.json()
+        assert red_data["status"] == "success"
+        assert "promo_code" in red_data["redemption"]
+        assert red_data["redemption"]["promo_code"].startswith("NANONAV-")
+
+        # 4. View active vouchers in wallet
+        wallet_resp = self.client.get("/api/rewards/my-coupons", headers={"Authorization": f"Bearer {token}"})
+        assert wallet_resp.status_code == 200
+        my_vouchers = wallet_resp.json()["coupons"]
+        assert len(my_vouchers) >= 1
+        assert my_vouchers[0]["promo_code"] == red_data["redemption"]["promo_code"]
+
+    def test_single_digit_rewards_and_expo_portal(self):
+        # 1. Verify all marketplace coupons have single-digit costs (1-9 pts)
+        cat_resp = self.client.get("/api/rewards/coupons")
+        assert cat_resp.status_code == 200
+        coupons = cat_resp.json()["coupons"]
+        assert len(coupons) >= 5
+        for c in coupons:
+            assert 1 <= c["points_cost"] <= 9, f"Coupon {c['coupon_id']} cost {c['points_cost']} is not single-digit!"
+
+        # 2. Verify new user signup receives single-digit welcome balance (5 pts)
+        new_driver_id = f"single_digit_{int(time.time() * 1000) % 100000}"
+        signup_resp = self.client.post("/api/auth/signup", json={
+            "username": new_driver_id,
+            "email": f"{new_driver_id}@test.com",
+            "password": "pass",
+            "full_name": "Single Digit Driver"
+        })
+        assert signup_resp.status_code == 200
+        assert signup_resp.json()["user"]["points_balance"] == 5
+
+        # 3. Verify guest driver session and immediate redemption
+        guest_me = self.client.get("/api/auth/me", headers={"Authorization": "Bearer guest_token"})
+        assert guest_me.status_code == 200
+        assert guest_me.json()["user"]["points_balance"] >= 1
+
+        # 4. Verify Expo download portal endpoints
+        dl_resp = self.client.get("/download")
+        assert dl_resp.status_code == 200
+        assert "Expo" in dl_resp.text
+
+        expo_resp = self.client.get("/expo")
+        assert expo_resp.status_code == 200
+        assert "Expo" in expo_resp.text
+
+
+class TestStatisticalAveragingAndSeparateUI:
+    """Tests multi-pass anomaly statistical running averages and mobile UI routing."""
+
+    @classmethod
+    def setup_class(cls):
+        from starlette.testclient import TestClient
+        from server import app
+        cls.client = TestClient(app)
+
+    def test_multi_pass_statistical_averages(self):
+        import database
+        # Use dynamic coordinate to ensure isolation from persistent DB records
+        base_lat = 19.1000 + (time.time() % 500) * 0.002
+        base_lon = 78.1000 + (time.time() % 500) * 0.002
+        # Hit 1
+        anom1 = DetectedAnomaly(
+            anomaly_type=AnomalyType.POTHOLE,
+            severity=SeverityLevel.HIGH,
+            confidence=0.80,
+            location=GPSCoordinate(latitude=base_lat, longitude=base_lon),
+            peak_vertical_g=1.60,
+            vehicle_speed_kmh=40.0,
+            peak_acoustic_db=80.0,
+            description="First pass pothole hit"
+        )
+        rec1, is_new1 = database.insert_or_update_anomaly(anom1)
+        assert is_new1 is True
+        assert rec1["peak_vertical_g"] == 1.60
+
+        # Hit 2 (within ~7m)
+        anom2 = DetectedAnomaly(
+            anomaly_type=AnomalyType.POTHOLE,
+            severity=SeverityLevel.HIGH,
+            confidence=0.85,
+            location=GPSCoordinate(latitude=base_lat + 0.00005, longitude=base_lon + 0.00005),
+            peak_vertical_g=2.00,
+            vehicle_speed_kmh=50.0,
+            peak_acoustic_db=90.0,
+            description="Second pass hit"
+        )
+        rec2, is_new2 = database.insert_or_update_anomaly(anom2)
+        assert is_new2 is False
+        assert rec2["verified_count"] == 2
+        # Average: (1.60 + 2.00) / 2 = 1.80
+        assert round(rec2["peak_vertical_g"], 2) == 1.80
+        # Average speed: (40.0 + 50.0) / 2 = 45.0
+        assert round(rec2["vehicle_speed_kmh"], 1) == 45.0
+
+    def test_mobile_ui_and_drivers_endpoint(self):
+        # 1. Dedicated Mobile App Route (/mobile and /driver)
+        mob_resp = self.client.get("/mobile")
+        assert mob_resp.status_code == 200
+        assert "NanoNavs Driver" in mob_resp.text
+
+        driver_resp = self.client.get("/driver")
+        assert driver_resp.status_code == 200
+        assert "NanoNavs Driver" in driver_resp.text
+
+        # 2. Dedicated Platform Console Routes (/console, /civic and /admin)
+        civic_resp = self.client.get("/civic")
+        assert civic_resp.status_code == 200
+        assert "NanoNavs" in civic_resp.text and "Console" in civic_resp.text
+
+        admin_resp = self.client.get("/admin")
+        assert admin_resp.status_code == 200
+        assert "NanoNavs" in admin_resp.text and "Console" in admin_resp.text
+
+        # 3. Smart Vercel Device Separation Gateway on /
+        # Mobile User-Agent -> routes to Driver Rig
+        mob_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
+        smart_mob_resp = self.client.get("/", headers={"user-agent": mob_ua})
+        assert smart_mob_resp.status_code == 200
+        assert "NanoNavs Driver" in smart_mob_resp.text
+
+        # Desktop User-Agent -> routes to Platform Console
+        desk_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+        smart_desk_resp = self.client.get("/", headers={"user-agent": desk_ua})
+        assert smart_desk_resp.status_code == 200
+        assert "NanoNavs" in smart_desk_resp.text and "Console" in smart_desk_resp.text
+
+        # Explicit query parameter overrides
+        forced_mob = self.client.get("/?view=mobile")
+        assert forced_mob.status_code == 200
+        assert "NanoNavs Driver" in forced_mob.text
+
+        forced_desk = self.client.get("/?view=desktop", headers={"user-agent": mob_ua})
+        assert forced_desk.status_code == 200
+        assert "NanoNavs" in forced_desk.text and "Console" in forced_desk.text
+
+        # 4. Active fleet drivers endpoint
+        drivers_resp = self.client.get("/api/drivers")
+        assert drivers_resp.status_code == 200
+        assert "drivers" in drivers_resp.json()
+
+
+class TestSlide13ConfidenceFormulaAndCalibratedRating:
+    """Tests the exact Review 2 Slide 13 math formulation and calibrated road pointing score."""
+
+    def test_hard_rejection_gates(self):
+        detector = AnomalyDetector(enable_handling_guard=True, min_speed_kmh=10.0)
+        
+        # 1. Gate: vehicle speed < min_speed_kmh (stationary or walking)
+        stationary_frame = SensorFrame(
+            frame_id="f_stat",
+            timestamp=100.0,
+            gps=GPSCoordinate(latitude=12.97, longitude=77.59),
+            accelerometer=AccelerometerReading(x=0.0, y=0.0, z=1.8, timestamp=100.0),
+            vehicle_speed_kmh=4.0  # Fails min_speed_kmh (10 km/h)
+        )
+        detector.process_frame(stationary_frame)
+        detector.process_frame(stationary_frame)
+        res = detector.process_frame(stationary_frame)
+        assert res is None  # Hard rejection gate G = 0
+
+        # 2. Gate: Phone handling angular speed >= 2.5 rad/s
+        detector.reset()
+        from models import GyroscopeReading
+        handling_frame = SensorFrame(
+            frame_id="f_hand",
+            timestamp=101.0,
+            gps=GPSCoordinate(latitude=12.97, longitude=77.59),
+            accelerometer=AccelerometerReading(x=0.0, y=0.0, z=1.9, timestamp=101.0),
+            gyroscope=GyroscopeReading(x=1.8, y=1.8, z=0.5, timestamp=101.0), # angular_speed > 2.5 rad/s
+            vehicle_speed_kmh=40.0
+        )
+        detector.process_frame(handling_frame)
+        detector.process_frame(handling_frame)
+        res2 = detector.process_frame(handling_frame)
+        assert res2 is None  # G = 0, discarded
+
+    def test_calibrated_road_score_never_collapses_on_typical_drives(self):
+        """Verify rating does not unnaturally collapse below 10 for normal city roads."""
+        gen = ReportGenerator()
+        
+        # Typical Bangalore road trip: 3 moderate bumps and 1 pothole over 6.5 km
+        anomalies = [
+            DetectedAnomaly(anomaly_type=AnomalyType.SPEED_BUMP, severity=SeverityLevel.MODERATE, confidence=0.75),
+            DetectedAnomaly(anomaly_type=AnomalyType.SPEED_BUMP, severity=SeverityLevel.MODERATE, confidence=0.80),
+            DetectedAnomaly(anomaly_type=AnomalyType.CRACK, severity=SeverityLevel.LOW, confidence=0.70),
+            DetectedAnomaly(anomaly_type=AnomalyType.POTHOLE, severity=SeverityLevel.HIGH, confidence=0.82),
+        ]
+        report = gen.generate(anomalies, total_distance_km=6.5, total_frames=650)
+        
+        # Pavement condition index for this typical route should be realistic (60 to 85)
+        # and MUST NOT drop below 10 or 30!
+        assert report.road_quality_score >= 60.0
+        assert report.road_quality_score <= 85.0
+
+

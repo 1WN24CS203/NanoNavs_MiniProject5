@@ -1194,6 +1194,55 @@ def hash_password(password: str, salt: Optional[str] = None) -> Tuple[str, str]:
     return pw_hash, salt
 
 
+def _mirror_user_to_sqlite(doc: dict):
+    """Best-effort mirror of user record into local SQLite so login survives offline/Mongo restarts."""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO users (
+                user_id, username, email, password_hash, salt,
+                full_name, role, points_balance, km_driven,
+                anomalies_reported, last_latitude, last_longitude, last_seen_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                username = excluded.username,
+                email = excluded.email,
+                password_hash = excluded.password_hash,
+                salt = excluded.salt,
+                full_name = excluded.full_name,
+                role = excluded.role,
+                points_balance = excluded.points_balance,
+                km_driven = excluded.km_driven,
+                anomalies_reported = excluded.anomalies_reported,
+                last_latitude = excluded.last_latitude,
+                last_longitude = excluded.last_longitude,
+                last_seen_at = excluded.last_seen_at
+            """,
+            (
+                doc["user_id"],
+                doc["username"],
+                doc["email"],
+                doc["password_hash"],
+                doc["salt"],
+                doc.get("full_name") or doc["username"],
+                doc.get("role", "driver"),
+                int(doc.get("points_balance", 5) or 0),
+                float(doc.get("km_driven", 0.0) or 0.0),
+                int(doc.get("anomalies_reported", 0) or 0),
+                doc.get("last_latitude"),
+                doc.get("last_longitude"),
+                doc.get("last_seen_at"),
+                doc.get("created_at") or datetime.now().isoformat(),
+            ),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
 def create_user(
     username: str,
     email: str,
@@ -1202,11 +1251,21 @@ def create_user(
     role: str = "driver",
 ) -> Tuple[Optional[dict], Optional[str]]:
     """Creates a new user with salted credentials and welcome reward points."""
-    username = username.strip().lower()
-    email = email.strip().lower()
+    username = (username or "").strip().lower()
+    if not username:
+        return None, "Username is required."
+    if not password:
+        return None, "Password is required."
+
+    email = (email or "").strip().lower()
+    if not email:
+        email = username if "@" in username else f"{username}@nanonavs.com"
+    full_name = (full_name or "").strip() or username
+
     user_id = f"USR-{uuid.uuid4().hex[:10].upper()}"
     pw_hash, salt = hash_password(password)
     now_str = datetime.now().isoformat()
+    now_ts = time.time()
     welcome_points = 5
 
     mdb = get_mongo_db()
@@ -1227,10 +1286,11 @@ def create_user(
                 "anomalies_reported": 0,
                 "last_latitude": None,
                 "last_longitude": None,
-                "last_seen_at": time.time(),
+                "last_seen_at": now_ts,
                 "created_at": now_str,
             }
             mdb.users.insert_one(dict(doc))
+            _mirror_user_to_sqlite(doc)
             return _safe_user_dict(doc), None
         except Exception as e:
             print(f"[NanoNavs DB] MongoDB create_user error: {e}")
@@ -1251,7 +1311,7 @@ def create_user(
             anomalies_reported, last_seen_at, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, 0, ?, ?)
         """,
-        (user_id, username, email, pw_hash, salt, full_name, role, welcome_points, time.time(), now_str),
+        (user_id, username, email, pw_hash, salt, full_name, role, welcome_points, now_ts, now_str),
     )
     conn.commit()
 
@@ -1262,19 +1322,21 @@ def create_user(
 
 
 def authenticate_user(username_or_email: str, password: str) -> Optional[dict]:
-    """Validates user credentials and returns calibrated user profile dict."""
-    target = username_or_email.strip().lower()
+    """Validates user credentials against MongoDB and SQLite, returning calibrated user profile dict."""
+    target = (username_or_email or "").strip().lower()
+    if not target or not password:
+        return None
 
     mdb = get_mongo_db()
     if mdb is not None:
         try:
             row = mdb.users.find_one({"$or": [{"username": target}, {"email": target}]})
-            if not row:
-                return None
-            pw_hash, _ = hash_password(password, salt=row["salt"])
-            if pw_hash != row["password_hash"]:
-                return None
-            return _safe_user_dict(row)
+            if row:
+                pw_hash, _ = hash_password(password, salt=row["salt"])
+                if pw_hash != row["password_hash"]:
+                    return None
+                _mirror_user_to_sqlite(row)
+                return _safe_user_dict(row)
         except Exception as e:
             print(f"[NanoNavs DB] MongoDB authenticate_user error: {e}")
 
@@ -1286,18 +1348,25 @@ def authenticate_user(username_or_email: str, password: str) -> Optional[dict]:
         conn.close()
         return None
 
-    pw_hash, _ = hash_password(password, salt=row["salt"])
-    if pw_hash != row["password_hash"]:
+    row_dict = dict(row)
+    pw_hash, _ = hash_password(password, salt=row_dict["salt"])
+    if pw_hash != row_dict["password_hash"]:
         conn.close()
         return None
 
-    user = _safe_user_dict(dict(row))
     conn.close()
-    return user
+    # If MongoDB is available and missed this locally created user, sync it up
+    if mdb is not None:
+        try:
+            if not mdb.users.find_one({"user_id": row_dict["user_id"]}):
+                mdb.users.insert_one(dict(row_dict))
+        except Exception:
+            pass
+    return _safe_user_dict(row_dict)
 
 
 def create_session(user_id: str, days: int = 30) -> str:
-    """Generates an authenticated session token for the user."""
+    """Generates an authenticated session token and persists to both MongoDB & SQLite."""
     token = secrets.token_hex(32)
     now = time.time()
     expires_at = now + (days * 86400)
@@ -1306,18 +1375,20 @@ def create_session(user_id: str, days: int = 30) -> str:
     if mdb is not None:
         try:
             mdb.sessions.insert_one({"token": token, "user_id": user_id, "created_at": now, "expires_at": expires_at})
-            return token
         except Exception:
             pass
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-        (token, user_id, now, expires_at),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT OR REPLACE INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (token, user_id, now, expires_at),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
     return token
 
 
@@ -1345,7 +1416,7 @@ def _ensure_guest_driver_mongo(mdb) -> dict:
 
 
 def get_user_by_token(token: str) -> Optional[dict]:
-    """Retrieves authenticated user profile from the database given an active session token."""
+    """Retrieves authenticated user profile from MongoDB or SQLite given an active session token."""
     if not token:
         return None
 
@@ -1355,10 +1426,10 @@ def get_user_by_token(token: str) -> Optional[dict]:
             if token in ("guest_token", "guest"):
                 return _safe_user_dict(_ensure_guest_driver_mongo(mdb))
             sess = mdb.sessions.find_one({"token": token, "expires_at": {"$gt": time.time()}})
-            if not sess:
-                return None
-            user_doc = mdb.users.find_one({"user_id": sess["user_id"]})
-            return _safe_user_dict(user_doc)
+            if sess:
+                user_doc = mdb.users.find_one({"user_id": sess["user_id"]})
+                if user_doc:
+                    return _safe_user_dict(user_doc)
         except Exception:
             pass
 
@@ -1397,20 +1468,22 @@ def get_user_by_token(token: str) -> Optional[dict]:
 
 
 def delete_session(token: str):
-    """Logs out user by destroying the session token."""
+    """Logs out user by destroying the session token in MongoDB and SQLite."""
     mdb = get_mongo_db()
     if mdb is not None:
         try:
             mdb.sessions.delete_one({"token": token})
-            return
         except Exception:
             pass
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM sessions WHERE token = ?", (token,))
-    conn.commit()
-    conn.close()
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
 
 
 def get_user_by_id(user_id: str) -> Optional[dict]:

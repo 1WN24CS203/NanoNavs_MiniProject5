@@ -90,6 +90,9 @@ async function initMobileAuth() {
         const data = await res.json();
         setAuthenticatedUser(data.user);
         return;
+      } else if (res.status === 401 || res.status === 403) {
+        localStorage.removeItem('nanonavs_token');
+        mobileState.token = null;
       }
     } catch (e) {
       console.warn('Session verification fallback:', e);
@@ -1319,6 +1322,8 @@ function initActionListeners() {
       if (emailField) emailField.style.display = 'none';
       if (idLbl) idLbl.innerText = 'Username or Email';
       if (submitBtn) submitBtn.innerText = 'Sign In';
+      const errEl = document.getElementById('auth-error-msg');
+      if (errEl) errEl.style.display = 'none';
       const authTitle = document.getElementById('auth-title');
       if (authTitle) authTitle.innerText = 'Driver Sign In';
       const authDesc = document.getElementById('auth-desc');
@@ -1334,10 +1339,26 @@ function initActionListeners() {
       if (emailField) emailField.style.display = 'flex';
       if (idLbl) idLbl.innerText = 'Choose Username';
       if (submitBtn) submitBtn.innerText = 'Create Account (+5 pts)';
+      const errEl = document.getElementById('auth-error-msg');
+      if (errEl) errEl.style.display = 'none';
       const authTitle = document.getElementById('auth-title');
       if (authTitle) authTitle.innerText = 'Driver Registration';
       const authDesc = document.getElementById('auth-desc');
       if (authDesc) authDesc.innerText = 'Create a verified driver profile & claim +5 Welcome NanoPoints';
+    });
+  }
+
+  // View / Hide Password Toggle
+  const toggleMobilePwdBtn = document.getElementById('btn-toggle-mobile-password');
+  const mobilePwdInput = document.getElementById('auth-password-input');
+  if (toggleMobilePwdBtn && mobilePwdInput) {
+    toggleMobilePwdBtn.addEventListener('click', () => {
+      const isHidden = mobilePwdInput.type === 'password';
+      mobilePwdInput.type = isHidden ? 'text' : 'password';
+      toggleMobilePwdBtn.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+      toggleMobilePwdBtn.title = isHidden ? 'Hide password' : 'Show password';
+      toggleMobilePwdBtn.innerHTML = `<i data-lucide="${isHidden ? 'eye-off' : 'eye'}" style="width: 15px; height: 15px;"></i>`;
+      if (window.lucide) window.lucide.createIcons();
     });
   }
 
@@ -1358,7 +1379,8 @@ function initActionListeners() {
     try {
       if (isSignupMode) {
         const fullName = document.getElementById('auth-fullname-input').value.trim();
-        const email = document.getElementById('auth-email-input').value.trim();
+        const rawEmail = document.getElementById('auth-email-input').value.trim();
+        const email = rawEmail || (identity.includes('@') ? identity : `${identity}@nanonavs.com`);
         const res = await fetch('/api/auth/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

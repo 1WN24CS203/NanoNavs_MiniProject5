@@ -11,10 +11,11 @@ You can launch and test this app on your physical iPhone or Android smartphone i
 1. **Install Expo Go** on your smartphone:
    - [Android (Google Play Store)](https://play.google.com/store/apps/details?id=host.exp.exponent)
    - [iOS (Apple App Store)](https://apps.apple.com/app/expo-go/id982107779)
-2. In this folder (`nanonavs-mobile`), start the Expo development server:
+2. In this folder (`nanonavs-mobile`), install dependencies and start the Expo development server (clearing Metro cache):
    ```bash
    cd nanonavs-mobile
-   npx expo start
+   npm install
+   npx expo start -c
    ```
 3. A QR code will appear in your terminal.
    - **Android**: Scan the QR code inside the **Expo Go** app.

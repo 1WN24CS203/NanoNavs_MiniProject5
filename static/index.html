@@ -16,7 +16,7 @@
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
-  <link rel="stylesheet" href="/static/style.css?v=4.5.0">
+  <link rel="stylesheet" href="/static/style.css?v=4.6.0">
   
   <!-- Lucide Vector Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
@@ -58,7 +58,12 @@
 
         <div>
           <label class="field-label">Password</label>
-          <input type="password" id="gate-password" class="field-input" placeholder="••••••••" required autocomplete="current-password">
+          <div class="password-input-wrap">
+            <input type="password" id="gate-password" class="field-input" placeholder="••••••••" required autocomplete="current-password">
+            <button type="button" id="btn-toggle-gate-password" class="btn-toggle-password" aria-label="Show password" title="Show password">
+              <i data-lucide="eye" style="width: 15px; height: 15px;"></i>
+            </button>
+          </div>
         </div>
 
         <div id="gate-error" style="display: none; font-size: 0.78rem; color: var(--status-rose); background: rgba(244, 63, 94, 0.1); padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(244, 63, 94, 0.25);"></div>
@@ -381,6 +386,6 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/static/app.js?v=4.5.0"></script>
+  <script src="/static/app.js?v=4.6.0"></script>
 </body>
 </html>

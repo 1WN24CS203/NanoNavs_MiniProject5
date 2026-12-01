@@ -125,6 +125,9 @@ async function initConsoleAuth() {
           setConsoleSession(data.user);
           return;
         }
+      } else if (res.status === 401 || res.status === 403) {
+        localStorage.removeItem('nanonavs_token');
+        consoleState.token = null;
       }
     } catch (e) {
       console.warn('Session verification fallback:', e);
@@ -135,6 +138,7 @@ async function initConsoleAuth() {
   if (gateEl) gateEl.style.display = 'flex';
   if (rootEl) rootEl.style.display = 'none';
   setupGateEventListeners();
+  if (window.lucide) window.lucide.createIcons();
 }
 
 function setConsoleSession(user) {
@@ -180,6 +184,7 @@ function setupGateEventListeners() {
     loginTab.classList.add('active');
     signupTab.classList.remove('active');
     nameWrap.style.display = 'none';
+    if (errBox) errBox.style.display = 'none';
     submitBtn.innerText = 'Enter Platform Console';
   });
 
@@ -189,17 +194,36 @@ function setupGateEventListeners() {
     signupTab.classList.add('active');
     loginTab.classList.remove('active');
     nameWrap.style.display = 'block';
+    if (errBox) errBox.style.display = 'none';
     submitBtn.innerText = 'Create Console Account';
   });
+
+  // View / Hide Password Toggle
+  const toggleGatePwdBtn = document.getElementById('btn-toggle-gate-password');
+  const gatePwdInput = document.getElementById('gate-password');
+  if (toggleGatePwdBtn && gatePwdInput) {
+    toggleGatePwdBtn.addEventListener('click', () => {
+      const isHidden = gatePwdInput.type === 'password';
+      gatePwdInput.type = isHidden ? 'text' : 'password';
+      toggleGatePwdBtn.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+      toggleGatePwdBtn.title = isHidden ? 'Hide password' : 'Show password';
+      toggleGatePwdBtn.innerHTML = `<i data-lucide="${isHidden ? 'eye-off' : 'eye'}" style="width: 15px; height: 15px;"></i>`;
+      if (window.lucide) window.lucide.createIcons();
+    });
+  }
 
   // Demo Login Quick Fill
   const demoBtn = document.getElementById('btn-demo-login');
   if (demoBtn) {
     demoBtn.addEventListener('click', () => {
+      isSignup = false;
+      loginTab.classList.add('active');
+      signupTab.classList.remove('active');
+      nameWrap.style.display = 'none';
       document.getElementById('gate-identity').value = 'admin';
       document.getElementById('gate-password').value = 'admin123';
       const formEl = document.getElementById('console-auth-form');
-      if (formEl) formEl.dispatchEvent(new Event('submit'));
+      if (formEl) formEl.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     });
   }
 

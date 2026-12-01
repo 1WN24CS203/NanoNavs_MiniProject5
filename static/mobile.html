@@ -16,7 +16,7 @@
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
-  <link rel="stylesheet" href="/static/mobile.css?v=4.3.0">
+  <link rel="stylesheet" href="/static/mobile.css?v=4.6.0">
   
   <!-- Lucide Vector Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
@@ -318,7 +318,12 @@
           <!-- Password -->
           <div class="input-field-wrap">
             <label class="field-lbl">Password</label>
-            <input type="password" id="auth-password-input" class="field-inp" placeholder="••••••••" required autocomplete="current-password">
+            <div class="password-input-wrap">
+              <input type="password" id="auth-password-input" class="field-inp" placeholder="••••••••" required autocomplete="current-password">
+              <button type="button" id="btn-toggle-mobile-password" class="btn-toggle-password" aria-label="Show password" title="Show password">
+                <i data-lucide="eye" style="width: 15px; height: 15px;"></i>
+              </button>
+            </div>
           </div>
 
           <div id="auth-error-msg" class="auth-error" style="display: none;"></div>
@@ -390,7 +395,7 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/static/audio-keepalive.js?v=4.5.0"></script>
-  <script src="/static/mobile.js?v=4.5.0"></script>
+  <script src="/static/audio-keepalive.js?v=4.6.0"></script>
+  <script src="/static/mobile.js?v=4.6.0"></script>
 </body>
 </html>

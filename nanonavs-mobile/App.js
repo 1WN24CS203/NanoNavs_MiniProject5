@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   StyleSheet,
   Text,
@@ -29,6 +30,9 @@ const { width } = Dimensions.get('window');
 // Default Backend URL (Vercel Production or Local LAN Server)
 const DEFAULT_SERVER_URL = 'https://nanonavs.vercel.app';
 
+const AUTH_TOKEN_KEY = '@nanonavs_auth_token';
+const AUTH_USER_KEY = '@nanonavs_auth_user';
+
 export default function App() {
   // Navigation
   const [currentTab, setCurrentTab] = useState('cockpit'); // 'cockpit' | 'rewards' | 'profile'
@@ -51,6 +55,7 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authFullName, setAuthFullName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   // Trip & Cockpit Telemetry (Synced with headless backgroundTelemetry engine)
   const [tripActive, setTripActive] = useState(false);
@@ -107,6 +112,7 @@ export default function App() {
     });
 
     restoreBackgroundTripIfActive();
+    restoreAuthSession();
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (appStateRef.current.match(/inactive|background/) && nextState === 'active') {
@@ -121,6 +127,39 @@ export default function App() {
       appStateSub.remove();
     };
   }, []);
+
+  const restoreAuthSession = async () => {
+    try {
+      const [savedToken, savedUserRaw] = await Promise.all([
+        AsyncStorage.getItem(AUTH_TOKEN_KEY),
+        AsyncStorage.getItem(AUTH_USER_KEY),
+      ]);
+      if (savedUserRaw) {
+        const parsedUser = JSON.parse(savedUserRaw);
+        if (parsedUser && parsedUser.user_id) setUser(parsedUser);
+      }
+      if (savedToken && savedToken !== 'guest_token') {
+        setToken(savedToken);
+        try {
+          const res = await fetch(`${serverUrl}/api/auth/me`, {
+            headers: { Authorization: `Bearer ${savedToken}` },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.user) {
+              setUser(data.user);
+              await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+            }
+          } else if (res.status === 401 || res.status === 403) {
+            await AsyncStorage.multiRemove([AUTH_TOKEN_KEY, AUTH_USER_KEY]);
+            setToken('guest_token');
+          }
+        } catch (netErr) {
+          // Keep cached user offline until network returns
+        }
+      }
+    } catch (e) {}
+  };
 
   useEffect(() => {
     fetchCouponsCatalog();
@@ -293,7 +332,7 @@ export default function App() {
           </View>
           <View>
             <Text style={styles.brandTitle}>NanoNavs</Text>
-            <Text style={styles.brandSub}>EXPO DRIVER RIG</Text>
+            <Text style={styles.brandSub}>EXPO DRIVER RIG v2.0</Text>
           </View>
         </View>
 
@@ -557,7 +596,17 @@ export default function App() {
 
             <TouchableOpacity
               style={styles.btnLogout}
-              onPress={() => {
+              onPress={async () => {
+                const tok = token;
+                if (tok && tok !== 'guest_token') {
+                  try {
+                    await fetch(`${serverUrl}/api/auth/logout`, {
+                      method: 'POST',
+                      headers: { Authorization: `Bearer ${tok}` },
+                    });
+                  } catch (e) {}
+                }
+                await AsyncStorage.multiRemove([AUTH_TOKEN_KEY, AUTH_USER_KEY]).catch(() => {});
                 setToken('guest_token');
                 setUser({
                   user_id: 'guest_driver',
@@ -680,30 +729,45 @@ export default function App() {
               autoCapitalize="none"
             />
 
-            <TextInput
-              style={styles.authInput}
-              placeholder="Password"
-              placeholderTextColor="#71717a"
-              secureTextEntry
-              value={authPassword}
-              onChangeText={setAuthPassword}
-            />
+            <View style={styles.passwordRow}>
+              <TextInput
+                style={styles.passwordInput}
+                placeholder="Password"
+                placeholderTextColor="#71717a"
+                secureTextEntry={!showPassword}
+                value={authPassword}
+                onChangeText={setAuthPassword}
+              />
+              <TouchableOpacity
+                style={styles.passwordEyeBtn}
+                onPress={() => setShowPassword((prev) => !prev)}
+                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+              >
+                <Text style={styles.passwordEyeText}>{showPassword ? '🙈 Hide' : '👁️ View'}</Text>
+              </TouchableOpacity>
+            </View>
 
             <TouchableOpacity
               style={styles.authSubmitBtn}
               onPress={async () => {
+                const cleanId = authUsername.trim();
+                if (!cleanId || !authPassword) {
+                  Alert.alert('Missing Credentials', 'Please enter your username/email and password.');
+                  return;
+                }
                 try {
                   const endpoint = isSignup ? '/api/auth/signup' : '/api/auth/login';
+                  const cleanEmail = authEmail.trim() || (cleanId.includes('@') ? cleanId : `${cleanId}@nanonavs.com`);
                   const body = isSignup
                     ? {
-                        username: authUsername.trim() || 'driver',
-                        email: authEmail.trim() || `${authUsername.trim() || 'driver'}@nanonavs.com`,
+                        username: cleanId,
+                        email: cleanEmail,
                         password: authPassword,
-                        full_name: authFullName.trim() || authUsername.trim() || 'Verified Driver',
+                        full_name: authFullName.trim() || cleanId,
                         role: 'driver',
                       }
                     : {
-                        username_or_email: authUsername.trim(),
+                        username_or_email: cleanId,
                         password: authPassword,
                       };
                   const res = await fetch(`${serverUrl}${endpoint}`, {
@@ -714,25 +778,17 @@ export default function App() {
                   const data = await res.json();
                   if (res.ok && data.user) {
                     setUser(data.user);
-                    if (data.token) setToken(data.token);
+                    const newTok = data.token || 'guest_token';
+                    setToken(newTok);
+                    await AsyncStorage.setItem(AUTH_TOKEN_KEY, newTok);
+                    await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
                     setAuthModalVisible(false);
-                    Alert.alert('Welcome!', `Signed in as ${data.user.full_name || data.user.username}.`);
+                    Alert.alert('Welcome!', `Signed in as ${data.user.full_name || data.user.username}. Session saved.`);
                     return;
                   }
                   Alert.alert('Authentication Failed', data.detail || 'Check your credentials and try again.');
                 } catch (e) {
-                  // Offline fallback for local testing without server connectivity
-                  setUser({
-                    user_id: `USR-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-                    username: authUsername || 'driver',
-                    full_name: authFullName || authUsername || 'Verified Driver',
-                    role: 'driver',
-                    points_balance: 5,
-                    km_driven: 0.0,
-                    anomalies_reported: 0,
-                  });
-                  setAuthModalVisible(false);
-                  Alert.alert('Offline Mode', 'Signed in locally with +5 Welcome Points.');
+                  Alert.alert('Server Unreachable', 'Could not reach the NanoNavs server to verify your account. Check your Server URL in Settings.');
                 }
               }}
             >
@@ -1418,6 +1474,34 @@ const styles = StyleSheet.create({
     color: '#fafafa',
     fontSize: 13,
     marginBottom: 10,
+  },
+  passwordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#09090b',
+    borderWidth: 1,
+    borderColor: '#27272a',
+    borderRadius: 8,
+    marginBottom: 10,
+    paddingRight: 8,
+  },
+  passwordInput: {
+    flex: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: '#fafafa',
+    fontSize: 13,
+  },
+  passwordEyeBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: '#18181b',
+  },
+  passwordEyeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#06b6d4',
   },
   authSubmitBtn: {
     backgroundColor: '#06b6d4',

@@ -54,9 +54,58 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // ── 1. Console Authentication Gate ──────────────────────────────────────────
 
+let gateListenersBound = false;
+let logoutListenerBound = false;
+let dockControlsBound = false;
+
+async function handleConsoleLogout() {
+  const tok = consoleState.token;
+  localStorage.removeItem('nanonavs_token');
+  consoleState.token = null;
+  consoleState.user = null;
+
+  if (consoleState.eventSource) {
+    try { consoleState.eventSource.close(); } catch (e) {}
+    consoleState.eventSource = null;
+  }
+  if (consoleState.ws) {
+    try { consoleState.ws.close(); } catch (e) {}
+    consoleState.ws = null;
+  }
+  if (consoleState.deltaTimer) {
+    clearInterval(consoleState.deltaTimer);
+    consoleState.deltaTimer = null;
+  }
+
+  if (tok) {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${tok}` }
+      });
+    } catch (e) {}
+  }
+
+  window.location.reload();
+}
+
+function bindConsoleLogoutButton() {
+  if (logoutListenerBound) return;
+  const logoutBtn = document.getElementById('btn-user-logout');
+  if (logoutBtn) {
+    logoutListenerBound = true;
+    logoutBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleConsoleLogout();
+    });
+  }
+}
+
 async function initConsoleAuth() {
   const gateEl = document.getElementById('console-auth-gate');
   const rootEl = document.getElementById('root');
+
+  bindConsoleLogoutButton();
 
   // Verify existing session token
   if (consoleState.token) {
@@ -92,7 +141,9 @@ function setConsoleSession(user) {
   const gateEl = document.getElementById('console-auth-gate');
   if (gateEl) gateEl.style.display = 'none';
   const rootEl = document.getElementById('root');
-  if (rootEl) rootEl.style.display = 'block';
+  if (rootEl) rootEl.style.display = 'flex';
+
+  bindConsoleLogoutButton();
 
   // Initialize Map & Dynamic Data Workstation
   initConsoleMap();
@@ -108,6 +159,8 @@ function setConsoleSession(user) {
 }
 
 function setupGateEventListeners() {
+  if (gateListenersBound) return;
+  gateListenersBound = true;
   let isSignup = false;
   const loginTab = document.getElementById('gate-login-tab');
   const signupTab = document.getElementById('gate-signup-tab');
@@ -203,16 +256,7 @@ function setupGateEventListeners() {
   });
   }
 
-  // Sign out in navbar
-  const logoutBtn = document.getElementById('btn-user-logout');
-  if (logoutBtn) {
-    logoutBtn.addEventListener('click', () => {
-      localStorage.removeItem('nanonavs_token');
-      consoleState.token = null;
-      consoleState.user = null;
-      window.location.reload();
-    });
-  }
+  bindConsoleLogoutButton();
 }
 
 // ── 2. Leaflet Universal Map Setup (Free Google Maps Basemap + Multi-Layer Engine) ──
@@ -782,6 +826,9 @@ window.updateTicketStatus = async function(ticketId, status) {
 // ── 8. Dock Controls & Event Listeners ───────────────────────────────────────
 
 function initDockControls() {
+  if (dockControlsBound) return;
+  dockControlsBound = true;
+
   document.querySelectorAll('.dock-tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.dock-tab-btn').forEach((b) => b.classList.remove('active'));
@@ -789,17 +836,21 @@ function initDockControls() {
 
       const target = btn.getAttribute('data-dock-tab');
       document.querySelectorAll('.dock-tab-content').forEach((c) => c.classList.remove('active'));
-      document.getElementById(`dock-tab-${target}`).classList.add('active');
+      const targetPane = document.getElementById(`dock-tab-${target}`);
+      if (targetPane) targetPane.classList.add('active');
 
       if (target === 'fleet') fetchActiveFleetDrivers();
       if (target === 'hazards') filterAndRenderDefects();
     });
   });
 
-  document.getElementById('hazard-search-input').addEventListener('input', (e) => {
-    consoleState.searchQuery = e.target.value.trim();
-    filterAndRenderDefects();
-  });
+  const searchInput = document.getElementById('hazard-search-input');
+  if (searchInput) {
+    searchInput.addEventListener('input', (e) => {
+      consoleState.searchQuery = e.target.value.trim();
+      filterAndRenderDefects();
+    });
+  }
 
   document.querySelectorAll('.filter-pill').forEach((pill) => {
     pill.addEventListener('click', () => {
@@ -810,19 +861,20 @@ function initDockControls() {
     });
   });
 
-  // Dock Collapse / Expand
+  // Dock Collapse / Expand (Minimize Panel)
   const dock = document.getElementById('platform-data-dock');
-  const dockChevron = document.getElementById('dock-chevron-icon');
-  document.getElementById('btn-toggle-dock').addEventListener('click', () => {
-    dock.classList.toggle('collapsed');
-    if (dock.classList.contains('collapsed')) {
-      dockChevron.setAttribute('data-lucide', 'chevron-right');
-    } else {
-      dockChevron.setAttribute('data-lucide', 'chevron-left');
-    }
-    if (window.lucide) window.lucide.createIcons();
-    setTimeout(() => consoleState.map.invalidateSize(), 200);
-  });
+  const toggleDockBtn = document.getElementById('btn-toggle-dock');
+  if (dock && toggleDockBtn) {
+    toggleDockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isCollapsed = dock.classList.toggle('collapsed');
+      toggleDockBtn.title = isCollapsed ? 'Expand Panel' : 'Collapse Panel';
+      toggleDockBtn.setAttribute('aria-expanded', String(!isCollapsed));
+      setTimeout(() => {
+        if (consoleState.map) consoleState.map.invalidateSize();
+      }, 260);
+    });
+  }
 
   // Map Tools
   const layerBtn = document.getElementById('ctrl-layer-btn');
@@ -834,48 +886,60 @@ function initDockControls() {
       setBasemap(nextKey);
     });
   }
-  document.getElementById('ctrl-center-btn').addEventListener('click', () => {
-    if (!consoleState.map) return;
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const { latitude, longitude, accuracy } = pos.coords;
-          consoleState.userLocation = { lat: latitude, lon: longitude };
-          consoleState.map.setView([latitude, longitude], 15, { animate: true });
-          renderUserLocationBeacon(latitude, longitude, accuracy);
-          showToast(`Centered on current location (±${Math.round(accuracy || 5)}m)`);
-        },
-        () => {
-          if (consoleState.userLocation) {
-            consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
-          } else {
-            consoleState.map.setView([12.9716, 77.5946], 13);
-          }
-        },
-        { enableHighAccuracy: true, timeout: 6000 }
-      );
-    } else if (consoleState.userLocation) {
-      consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
-    }
-  });
-  document.getElementById('ctrl-refresh-btn').addEventListener('click', () => {
-    fetchUniversalDefects();
-    fetchActiveFleetDrivers();
-    fetchPlatformStats();
-  });
+  const centerBtn = document.getElementById('ctrl-center-btn');
+  if (centerBtn) {
+    centerBtn.addEventListener('click', () => {
+      if (!consoleState.map) return;
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const { latitude, longitude, accuracy } = pos.coords;
+            consoleState.userLocation = { lat: latitude, lon: longitude };
+            consoleState.map.setView([latitude, longitude], 15, { animate: true });
+            renderUserLocationBeacon(latitude, longitude, accuracy);
+            showToast(`Centered on current location (±${Math.round(accuracy || 5)}m)`);
+          },
+          () => {
+            if (consoleState.userLocation) {
+              consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
+            } else {
+              consoleState.map.setView([12.9716, 77.5946], 13);
+            }
+          },
+          { enableHighAccuracy: true, timeout: 6000 }
+        );
+      } else if (consoleState.userLocation) {
+        consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
+      }
+    });
+  }
+  const refreshBtn = document.getElementById('ctrl-refresh-btn');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => {
+      fetchUniversalDefects();
+      fetchActiveFleetDrivers();
+      fetchPlatformStats();
+      showToast('Refreshed live telemetry');
+    });
+  }
 
   // Close Anomaly Sheet
-  document.getElementById('close-sheet-btn').addEventListener('click', () => {
-    document.getElementById('anomaly-sheet').classList.remove('open');
-    consoleState.selectedAnomalyId = null;
-    renderDockDefectList();
-  });
+  const closeSheetBtn = document.getElementById('close-sheet-btn');
+  if (closeSheetBtn) {
+    closeSheetBtn.addEventListener('click', () => {
+      const sheetEl = document.getElementById('anomaly-sheet');
+      if (sheetEl) sheetEl.classList.remove('open');
+      consoleState.selectedAnomalyId = null;
+      renderDockDefectList();
+    });
+  }
 
   // Dispatch Action Ticket from sheet
   const dispatchBtn = document.getElementById('btn-dispatch-ticket');
   if (dispatchBtn) {
     dispatchBtn.addEventListener('click', async () => {
-      const anomId = document.getElementById('anomaly-sheet').currentAnomalyId;
+      const sheetEl = document.getElementById('anomaly-sheet');
+      const anomId = sheetEl ? sheetEl.currentAnomalyId : null;
       if (!anomId) return;
       try {
         const res = await fetch('/api/complaints/generate', {
@@ -887,55 +951,79 @@ function initDockControls() {
           })
         });
         if (res.ok) {
-          alert('Action ticket dispatched to road repair queue!');
+          showToast('Action ticket dispatched to road repair queue!');
           fetchActionTickets();
           fetchPlatformStats();
         }
       } catch (e) {
-        alert('Failed to dispatch action ticket.');
+        showToast('Failed to dispatch action ticket.');
       }
     });
   }
 
   // Mark Verified
-  document.getElementById('btn-mark-verified').addEventListener('click', async () => {
-    const anomId = document.getElementById('anomaly-sheet').currentAnomalyId;
-    if (!anomId) return;
-    try {
-      await fetch(`/api/anomalies/${anomId}/verify`, { method: 'POST' });
-      alert('Anomaly marked verified.');
-      fetchUniversalDefects();
-    } catch (e) {}
-  });
+  const markVerifiedBtn = document.getElementById('btn-mark-verified');
+  if (markVerifiedBtn) {
+    markVerifiedBtn.addEventListener('click', async () => {
+      const sheetEl = document.getElementById('anomaly-sheet');
+      const anomId = sheetEl ? sheetEl.currentAnomalyId : null;
+      if (!anomId) return;
+      try {
+        await fetch(`/api/anomalies/${anomId}/verify`, { method: 'POST' });
+        showToast('Anomaly marked verified.');
+        fetchUniversalDefects();
+      } catch (e) {}
+    });
+  }
 
   // Mark Resolved
-  document.getElementById('btn-mark-resolved').addEventListener('click', async () => {
-    const anomId = document.getElementById('anomaly-sheet').currentAnomalyId;
-    if (!anomId) return;
-    try {
-      await fetch(`/api/anomalies/${anomId}/resolve`, { method: 'POST' });
-      alert('Defect marked repaired & resolved.');
-      document.getElementById('anomaly-sheet').classList.remove('open');
-      fetchUniversalDefects();
-    } catch (e) {}
-  });
+  const markResolvedBtn = document.getElementById('btn-mark-resolved');
+  if (markResolvedBtn) {
+    markResolvedBtn.addEventListener('click', async () => {
+      const sheetEl = document.getElementById('anomaly-sheet');
+      const anomId = sheetEl ? sheetEl.currentAnomalyId : null;
+      if (!anomId) return;
+      try {
+        await fetch(`/api/anomalies/${anomId}/resolve`, { method: 'POST' });
+        showToast('Defect marked repaired & resolved.');
+        if (sheetEl) sheetEl.classList.remove('open');
+        fetchUniversalDefects();
+      } catch (e) {}
+    });
+  }
 
   // Trigger Audit from Tab & Navbar
-  document.getElementById('btn-run-audit').addEventListener('click', () => {
-    document.querySelector('.dock-tab-btn[data-dock-tab="audit"]').click();
-    runVerificationAudit();
-  });
-  document.getElementById('btn-trigger-audit-tab').addEventListener('click', runVerificationAudit);
+  const runAuditBtn = document.getElementById('btn-run-audit');
+  if (runAuditBtn) {
+    runAuditBtn.addEventListener('click', () => {
+      if (dock && dock.classList.contains('collapsed')) {
+        dock.classList.remove('collapsed');
+      }
+      const auditTab = document.querySelector('.dock-tab-btn[data-dock-tab="audit"]');
+      if (auditTab) auditTab.click();
+      runVerificationAudit();
+    });
+  }
+  const triggerAuditTabBtn = document.getElementById('btn-trigger-audit-tab');
+  if (triggerAuditTabBtn) {
+    triggerAuditTabBtn.addEventListener('click', runVerificationAudit);
+  }
 
   // Complaints / Tickets Modal
   const modal = document.getElementById('complaints-modal');
-  document.getElementById('complaints-modal-btn').addEventListener('click', () => {
-    modal.classList.add('open');
-    fetchActionTickets();
-  });
-  document.getElementById('close-complaints-btn').addEventListener('click', () => {
-    modal.classList.remove('open');
-  });
+  const complaintsModalBtn = document.getElementById('complaints-modal-btn');
+  if (complaintsModalBtn && modal) {
+    complaintsModalBtn.addEventListener('click', () => {
+      modal.classList.add('open');
+      fetchActionTickets();
+    });
+  }
+  const closeComplaintsBtn = document.getElementById('close-complaints-btn');
+  if (closeComplaintsBtn && modal) {
+    closeComplaintsBtn.addEventListener('click', () => {
+      modal.classList.remove('open');
+    });
+  }
 
   // Ticket filters
   document.querySelectorAll('.filter-dock-pill[data-complaint-filter]').forEach((pill) => {

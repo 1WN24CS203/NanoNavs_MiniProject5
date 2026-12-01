@@ -140,6 +140,18 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.nav-cluster::-webkit-scrollbar {
+  display: none;
+}
+
+.nav-cluster > * {
+  flex-shrink: 0;
 }
 
 /* Metric Pill Badges */
@@ -1250,19 +1262,30 @@ html, body {
 }
 
 .icon-btn-sm {
-  background: transparent;
-  border: none;
-  color: var(--foreground-dim);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  color: var(--foreground-muted);
   cursor: pointer;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px;
-  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
 }
 
 .icon-btn-sm:hover {
+  color: var(--foreground);
+  background: var(--card-elevated);
+  border-color: var(--border-focus);
+}
+
+#btn-user-logout:hover {
   color: var(--status-rose);
+  border-color: rgba(244, 63, 94, 0.45);
 }
 
 /* ── Platform Data Management Dock (Left Workstation Panel) ───────────────── */
@@ -1272,7 +1295,7 @@ html, body {
   top: 64px;
   left: 18px;
   bottom: 18px;
-  width: 420px;
+  width: min(420px, calc(100vw - 36px));
   z-index: 800;
   background: rgba(14, 14, 17, 0.95);
   backdrop-filter: blur(16px);
@@ -1285,14 +1308,43 @@ html, body {
   transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+.platform-data-dock.collapsed,
 .civic-data-dock.collapsed {
-  transform: translateX(-370px);
+  transform: translateX(calc(-100% + 48px));
+}
+
+.platform-data-dock.collapsed #btn-toggle-dock svg,
+.civic-data-dock.collapsed #btn-toggle-dock svg {
+  transform: rotate(180deg);
+}
+
+#btn-toggle-dock svg {
+  transition: transform 0.25s ease;
+}
+
+.platform-data-dock.collapsed .platform-kpi-grid,
+.platform-data-dock.collapsed .dock-tabs,
+.platform-data-dock.collapsed .dock-tab-content,
+.platform-data-dock.collapsed .dock-title,
+.platform-data-dock.collapsed .dock-sub {
+  opacity: 0.15;
+  pointer-events: none;
+}
+
+.platform-data-dock.collapsed #btn-toggle-dock {
+  pointer-events: auto;
+  position: relative;
+  z-index: 10;
+  background: var(--card-elevated);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
 }
 
 .dock-header {
   padding: 16px 18px 12px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--card);
+  flex-shrink: 0;
 }
 
 .dock-title {
@@ -1350,6 +1402,9 @@ html, body {
   border-bottom: 1px solid var(--border-subtle);
   background: rgba(9, 9, 11, 0.7);
   padding: 0 4px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
 }
 
 .dock-tab-btn {
@@ -1688,6 +1743,144 @@ html, body {
 #mobile-mini-map.map-night-mode .leaflet-tile-pane,
 #mobile-full-map.map-night-mode .leaflet-tile-pane {
   filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
+}
+
+/* ── Floating Map Utility Dock & Anomaly Inspector Sheet ─────────────────── */
+.map-floating-dock {
+  position: absolute;
+  top: 64px;
+  right: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 850;
+}
+
+.map-tool-btn {
+  width: 40px;
+  height: 40px;
+  background: rgba(14, 14, 17, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--foreground-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  transition: all 0.15s ease;
+}
+
+.map-tool-btn:hover {
+  background: var(--card-elevated);
+  color: var(--foreground);
+  border-color: var(--accent-cyan);
+}
+
+.map-tool-btn:active {
+  transform: scale(0.95);
+}
+
+.anomaly-sheet {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  width: min(400px, calc(100vw - 36px));
+  background: rgba(14, 14, 17, 0.96);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 18px;
+  z-index: 900;
+  box-shadow: var(--shadow-sheet);
+  transform: translateY(calc(100% + 40px));
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+}
+
+.anomaly-sheet.open {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.type-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: rgba(6, 182, 212, 0.12);
+  border: 1px solid rgba(6, 182, 212, 0.35);
+  color: var(--accent-cyan);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sheet-title {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.sheet-subtitle {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--foreground-muted);
+  margin-top: 2px;
+}
+
+.sheet-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.sheet-metric-card {
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+}
+
+.sheet-metric-label {
+  display: block;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  color: var(--foreground-dim);
+  font-family: var(--font-mono);
+}
+
+.sheet-metric-val {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--foreground);
+  margin-top: 3px;
+}
+
+.sheet-metric-val.highlight { color: var(--accent-cyan); }
+.sheet-metric-val.emerald { color: var(--status-emerald); }
+
+.sheet-actions-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 

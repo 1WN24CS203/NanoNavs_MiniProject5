@@ -554,6 +554,7 @@ export default function App() {
             <TouchableOpacity
               style={styles.btnLogout}
               onPress={() => {
+                setToken('guest_token');
                 setUser({
                   user_id: 'guest_driver',
                   username: 'guest',

@@ -1252,20 +1252,40 @@ function initActionListeners() {
   }
 
   // Logout
-  document.getElementById('btn-mobile-logout').addEventListener('click', () => {
-    localStorage.removeItem('nanonavs_token');
-    mobileState.token = null;
-    setGuestUser();
-    alert('Logged out successfully.');
-  });
+  const mobileLogoutBtn = document.getElementById('btn-mobile-logout');
+  if (mobileLogoutBtn) {
+    mobileLogoutBtn.addEventListener('click', async () => {
+      const tok = mobileState.token;
+      if (tok && tok !== 'guest_token') {
+        try {
+          await fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${tok}` }
+          });
+        } catch (e) {}
+      }
+      localStorage.removeItem('nanonavs_token');
+      mobileState.token = null;
+      setGuestUser();
+      localStorage.removeItem('nanonavs_token');
+      mobileState.token = null;
+      const authModal = document.getElementById('auth-modal');
+      if (authModal) authModal.classList.add('open');
+      showMobileToast('Signed out successfully');
+    });
+  }
 
   // Close report modal
-  document.getElementById('btn-close-report').addEventListener('click', () => {
-    document.getElementById('mobile-report-modal').classList.remove('open');
-    // Direct driver to Rewards Wallet to view points and redeem vouchers
-    const rewardsTabBtn = document.querySelector('.nav-item[data-tab="tab-rewards"]');
-    if (rewardsTabBtn) rewardsTabBtn.click();
-  });
+  const closeReportBtn = document.getElementById('btn-close-report');
+  if (closeReportBtn) {
+    closeReportBtn.addEventListener('click', () => {
+      const repModal = document.getElementById('mobile-report-modal');
+      if (repModal) repModal.classList.remove('open');
+      // Direct driver to Rewards Wallet to view points and redeem vouchers
+      const rewardsTabBtn = document.querySelector('.nav-item[data-tab="tab-rewards"]');
+      if (rewardsTabBtn) rewardsTabBtn.click();
+    });
+  }
 
   // Auth Modal Controls
   let isSignupMode = false;
@@ -1276,29 +1296,37 @@ function initActionListeners() {
   const idLbl = document.getElementById('auth-identity-lbl');
   const submitBtn = document.getElementById('btn-auth-submit');
 
-  tabLogin.addEventListener('click', (e) => {
-    e.preventDefault();
-    isSignupMode = false;
-    tabLogin.classList.add('active');
-    tabSignup.classList.remove('active');
-    nameField.style.display = 'none';
-    emailField.style.display = 'none';
-    idLbl.innerText = 'Username or Email';
-    submitBtn.innerText = 'Sign In';
-    document.getElementById('auth-title').innerText = 'Driver Sign In';
-  });
+  if (tabLogin && tabSignup) {
+    tabLogin.addEventListener('click', (e) => {
+      e.preventDefault();
+      isSignupMode = false;
+      tabLogin.classList.add('active');
+      tabSignup.classList.remove('active');
+      if (nameField) nameField.style.display = 'none';
+      if (emailField) emailField.style.display = 'none';
+      if (idLbl) idLbl.innerText = 'Username or Email';
+      if (submitBtn) submitBtn.innerText = 'Sign In';
+      const authTitle = document.getElementById('auth-title');
+      if (authTitle) authTitle.innerText = 'Driver Sign In';
+      const authDesc = document.getElementById('auth-desc');
+      if (authDesc) authDesc.innerText = 'Stream sensor data to Central Server Brain & earn redeemable NanoPoints';
+    });
 
-  tabSignup.addEventListener('click', (e) => {
-    e.preventDefault();
-    isSignupMode = true;
-    tabSignup.classList.add('active');
-    tabLogin.classList.remove('active');
-    nameField.style.display = 'flex';
-    emailField.style.display = 'flex';
-    idLbl.innerText = 'Choose Username';
-    submitBtn.innerText = 'Create Account (+5 pts)';
-    document.getElementById('auth-title').innerText = 'Driver Registration';
-  });
+    tabSignup.addEventListener('click', (e) => {
+      e.preventDefault();
+      isSignupMode = true;
+      tabSignup.classList.add('active');
+      tabLogin.classList.remove('active');
+      if (nameField) nameField.style.display = 'flex';
+      if (emailField) emailField.style.display = 'flex';
+      if (idLbl) idLbl.innerText = 'Choose Username';
+      if (submitBtn) submitBtn.innerText = 'Create Account (+5 pts)';
+      const authTitle = document.getElementById('auth-title');
+      if (authTitle) authTitle.innerText = 'Driver Registration';
+      const authDesc = document.getElementById('auth-desc');
+      if (authDesc) authDesc.innerText = 'Create a verified driver profile & claim +5 Welcome NanoPoints';
+    });
+  }
 
   document.getElementById('btn-auth-guest').addEventListener('click', () => {
     document.getElementById('auth-modal').classList.remove('open');

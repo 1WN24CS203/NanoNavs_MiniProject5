@@ -496,7 +496,7 @@ async def get_latest_anomalies(since: float = Query(0.0)):
     if since > 0.0:
         filtered = database.get_anomalies_since(since=since, limit=500)
         return {"count": len(filtered), "anomalies": filtered, "server_time": time.time()}
-    all_anoms = database.get_all_anomalies(limit=500)
+    all_anoms = database.get_all_anomalies(status="active", limit=500)
     return {"count": len(all_anoms), "anomalies": all_anoms, "server_time": time.time()}
 
 
@@ -508,7 +508,7 @@ async def get_anomalies(
     max_lon: Optional[float] = None,
     type: Optional[str] = "all",
     severity: Optional[str] = "all",
-    status: Optional[str] = "all",
+    status: Optional[str] = "active",
     limit: int = 1000,
 ):
     """Retrieve crowdsourced anomalies with geographic or type filtering."""
@@ -642,6 +642,11 @@ async def update_complaint_status_endpoint(complaint_id: str, status: str = Quer
     res = database.update_complaint_status(complaint_id, status)
     if not res:
         raise HTTPException(status_code=404, detail="Action ticket not found")
+    if status.lower() == "resolved" and res.get("anomaly_id"):
+        await manager.broadcast({
+            "type": "ANOMALY_RESOLVED",
+            "anomaly_id": res["anomaly_id"],
+        })
     return res
 
 

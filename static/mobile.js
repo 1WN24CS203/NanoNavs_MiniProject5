@@ -1480,7 +1480,7 @@ function initWorker() {
 async function fetchUniversalHazards() {
   if (!mobileState.anomalyMarkersGroup) return;
   try {
-    const res = await fetch(`/api/anomalies?limit=500&_t=${Date.now()}`, { cache: 'no-store' });
+    const res = await fetch(`/api/anomalies?status=active&limit=500&_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json();
     mobileState.anomalyMarkersGroup.clearLayers();
 
@@ -1492,7 +1492,7 @@ async function fetchUniversalHazards() {
       debris: '#ec4899'
     };
 
-    (data.anomalies || []).forEach((a) => {
+    (data.anomalies || []).filter((a) => a.status !== 'resolved').forEach((a) => {
       const color = colorMap[a.anomaly_type] || '#ef4444';
       const marker = L.circleMarker([a.latitude, a.longitude], {
         radius: 6,

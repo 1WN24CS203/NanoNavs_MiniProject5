@@ -46,8 +46,10 @@ const consoleState = {
   geoWatchId: null,
   userHasPanned: false,
   
-  // Active selected anomaly in sheet
+  // Active selected anomaly in sheet & sync deduplication
   selectedAnomalyId: null,
+  resolvedIds: new Set(),
+  seenEventKeys: new Set(),
   activeBasemapKey: 'google_roadmap',
   currentBasemapLayer: null
 };
@@ -576,11 +578,40 @@ async function fetchPlatformStats() {
 
 // ── 4. Universal Defects & Dynamic Map Rendering ─────────────────────────────
 
+function markEventSeen(key) {
+  if (consoleState.seenEventKeys.has(key)) return false;
+  consoleState.seenEventKeys.add(key);
+  if (consoleState.seenEventKeys.size > 500) {
+    const first = consoleState.seenEventKeys.values().next().value;
+    consoleState.seenEventKeys.delete(first);
+  }
+  return true;
+}
+
+function removeResolvedAnomalyLocally(anomalyId) {
+  if (!anomalyId) return;
+  consoleState.resolvedIds.add(anomalyId);
+  const marker = consoleState.anomalyMarkers[anomalyId];
+  if (marker && consoleState.anomalyMarkersGroup) {
+    consoleState.anomalyMarkersGroup.removeLayer(marker);
+    delete consoleState.anomalyMarkers[anomalyId];
+  }
+  consoleState.anomalies = consoleState.anomalies.filter((a) => a.anomaly_id !== anomalyId);
+  if (consoleState.selectedAnomalyId === anomalyId) {
+    consoleState.selectedAnomalyId = null;
+    const sheetEl = document.getElementById('anomaly-sheet');
+    if (sheetEl) sheetEl.classList.remove('open');
+  }
+  filterAndRenderDefects();
+}
+
 async function fetchUniversalDefects() {
   try {
-    const res = await fetch(`/api/anomalies?limit=1000&_t=${Date.now()}`, { cache: 'no-store' });
+    const res = await fetch(`/api/anomalies?status=active&limit=1000&_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json();
-    consoleState.anomalies = data.anomalies || [];
+    consoleState.anomalies = (data.anomalies || []).filter(
+      (a) => a.status !== 'resolved' && !consoleState.resolvedIds.has(a.anomaly_id)
+    );
     consoleState.lastSyncTime = data.server_time || (Date.now() / 1000);
     consoleState.lastSuccessfulPoll = Date.now();
     updateSyncStatusBadge();
@@ -596,6 +627,7 @@ function filterAndRenderDefects() {
   const f = consoleState.activeFilter;
 
   consoleState.filteredAnomalies = consoleState.anomalies.filter((a) => {
+    if (a.status === 'resolved' || consoleState.resolvedIds.has(a.anomaly_id)) return false;
     if (f !== 'all' && a.anomaly_type !== f) return false;
     if (q) {
       const matchId = (a.anomaly_id || '').toLowerCase().includes(q);
@@ -675,20 +707,26 @@ window.selectDefectFromDock = function(anomalyId) {
 function syncDefectsOnMap(anomalies, shouldPulse) {
   if (!consoleState.anomalyMarkersGroup || !consoleState.map) return;
 
-  if (!anomalies || anomalies.length === 0) {
+  const activeList = (anomalies || []).filter(
+    (a) => a.status !== 'resolved' && !consoleState.resolvedIds.has(a.anomaly_id)
+  );
+
+  if (!shouldPulse && activeList.length === 0) {
     consoleState.anomalyMarkersGroup.clearLayers();
     consoleState.anomalyMarkers = {};
     return;
   }
 
-  // Prune deleted or wiped anomalies
-  const incomingIds = new Set(anomalies.map(a => a.anomaly_id));
-  Object.keys(consoleState.anomalyMarkers).forEach((id) => {
-    if (!incomingIds.has(id)) {
-      consoleState.anomalyMarkersGroup.removeLayer(consoleState.anomalyMarkers[id]);
-      delete consoleState.anomalyMarkers[id];
-    }
-  });
+  // Only prune missing markers during a full sync (!shouldPulse); incremental pulses pass a subset
+  if (!shouldPulse) {
+    const incomingIds = new Set(activeList.map((a) => a.anomaly_id));
+    Object.keys(consoleState.anomalyMarkers).forEach((id) => {
+      if (!incomingIds.has(id)) {
+        consoleState.anomalyMarkersGroup.removeLayer(consoleState.anomalyMarkers[id]);
+        delete consoleState.anomalyMarkers[id];
+      }
+    });
+  }
 
   const typeSVGs = {
     pothole: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
@@ -697,7 +735,7 @@ function syncDefectsOnMap(anomalies, shouldPulse) {
     surface_depression: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/></svg>'
   };
 
-  anomalies.forEach((a) => {
+  activeList.forEach((a) => {
     if (!a.latitude || !a.longitude) return;
 
     const existingMarker = consoleState.anomalyMarkers[a.anomaly_id];
@@ -1093,10 +1131,14 @@ function initDockControls() {
       const anomId = sheetEl ? sheetEl.currentAnomalyId : null;
       if (!anomId) return;
       try {
-        await fetch(`/api/anomalies/${anomId}/resolve`, { method: 'POST' });
-        showToast('Defect marked repaired & resolved.');
-        if (sheetEl) sheetEl.classList.remove('open');
-        fetchUniversalDefects();
+        removeResolvedAnomalyLocally(anomId);
+        markEventSeen(`RESOLVED:${anomId}`);
+        const res = await fetch(`/api/anomalies/${anomId}/resolve`, { method: 'POST' });
+        if (res.ok) {
+          showToast('Defect marked repaired & resolved.');
+          fetchActionTickets();
+          fetchPlatformStats();
+        }
       } catch (e) {}
     });
   }
@@ -1285,6 +1327,10 @@ function handleLiveEvent(msg) {
 
   if (msg.type === 'ANOMALY_ALERT' && msg.anomaly) {
     const anom = msg.anomaly;
+    if (anom.status === 'resolved' || consoleState.resolvedIds.has(anom.anomaly_id)) return;
+    const evKey = `ALERT:${anom.anomaly_id}:${anom.updated_at || anom.timestamp || anom.verified_count}`;
+    if (!markEventSeen(evKey)) return;
+
     const existingIdx = consoleState.anomalies.findIndex((a) => a.anomaly_id === anom.anomaly_id);
     if (existingIdx >= 0) {
       consoleState.anomalies[existingIdx] = anom;
@@ -1298,6 +1344,9 @@ function handleLiveEvent(msg) {
     showToast(`🚨 New Road Hazard: ${anom.severity.toUpperCase()} ${anom.anomaly_type.replace('_', ' ')} (${anom.address || 'Road'})`);
     playNotificationChime(anom.severity);
   } else if (msg.type === 'ANOMALY_VERIFIED') {
+    if (consoleState.resolvedIds.has(msg.anomaly_id)) return;
+    const evKey = `VERIFIED:${msg.anomaly_id}:${msg.verified_count || 1}`;
+    if (!markEventSeen(evKey)) return;
     const anom = consoleState.anomalies.find((a) => a.anomaly_id === msg.anomaly_id);
     if (anom) {
       anom.verified_count = msg.verified_count || (anom.verified_count + 1);
@@ -1310,15 +1359,12 @@ function handleLiveEvent(msg) {
     }
     fetchPlatformStats();
   } else if (msg.type === 'ANOMALY_RESOLVED') {
-    const marker = consoleState.anomalyMarkers[msg.anomaly_id];
-    if (marker && consoleState.anomalyMarkersGroup) {
-      consoleState.anomalyMarkersGroup.removeLayer(marker);
-      delete consoleState.anomalyMarkers[msg.anomaly_id];
-    }
-    consoleState.anomalies = consoleState.anomalies.filter((a) => a.anomaly_id !== msg.anomaly_id);
-    filterAndRenderDefects();
+    removeResolvedAnomalyLocally(msg.anomaly_id);
     fetchPlatformStats();
-    showToast(`🔧 Hazard Resolved: ${msg.anomaly_id}`);
+    fetchActionTickets();
+    if (markEventSeen(`RESOLVED:${msg.anomaly_id}`)) {
+      showToast(`🔧 Hazard Resolved: ${msg.anomaly_id}`);
+    }
   } else if (msg.type === 'DRIVER_MOVED' && msg.driver) {
     const drv = msg.driver;
     const idx = consoleState.drivers.findIndex((d) => d.user_id === drv.user_id);
@@ -1349,6 +1395,8 @@ function handleLiveEvent(msg) {
     consoleState.anomalies = [];
     consoleState.drivers = [];
     consoleState.complaints = [];
+    consoleState.resolvedIds.clear();
+    consoleState.seenEventKeys.clear();
     filterAndRenderDefects();
     syncDefectsOnMap([], false);
     renderFleetRadarList();
@@ -1375,23 +1423,24 @@ function startDeltaSyncPolling() {
         const data = await res.json();
         if (data.anomalies && data.anomalies.length > 0) {
           const updatedBatch = [];
+          let resolvedAny = false;
           data.anomalies.forEach((a) => {
-            if (a.status === 'resolved') {
-              const marker = consoleState.anomalyMarkers[a.anomaly_id];
-              if (marker && consoleState.anomalyMarkersGroup) {
-                consoleState.anomalyMarkersGroup.removeLayer(marker);
-                delete consoleState.anomalyMarkers[a.anomaly_id];
-              }
-              consoleState.anomalies = consoleState.anomalies.filter((x) => x.anomaly_id !== a.anomaly_id);
+            if (a.status === 'resolved' || consoleState.resolvedIds.has(a.anomaly_id)) {
+              removeResolvedAnomalyLocally(a.anomaly_id);
+              resolvedAny = true;
               return;
             }
+            const evKey = `ALERT:${a.anomaly_id}:${a.updated_at || a.timestamp || a.verified_count}`;
+            const isFreshUpdate = markEventSeen(evKey);
             const idx = consoleState.anomalies.findIndex((x) => x.anomaly_id === a.anomaly_id);
             if (idx >= 0) {
               consoleState.anomalies[idx] = a;
             } else {
               consoleState.anomalies.unshift(a);
             }
-            updatedBatch.push(a);
+            if (isFreshUpdate) {
+              updatedBatch.push(a);
+            }
           });
           filterAndRenderDefects();
           if (updatedBatch.length > 0) {
@@ -1400,8 +1449,10 @@ function startDeltaSyncPolling() {
             showToast(`⚡ Synced: ${first.severity.toUpperCase()} ${first.anomaly_type.replace('_', ' ')}`);
             playNotificationChime(first.severity);
           }
-          fetchPlatformStats();
-          fetchActionTickets();
+          if (updatedBatch.length > 0 || resolvedAny) {
+            fetchPlatformStats();
+            fetchActionTickets();
+          }
         }
         if (data.server_time) consoleState.lastSyncTime = data.server_time;
       }

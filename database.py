@@ -544,6 +544,10 @@ def insert_or_update_anomaly(
     mdb = get_mongo_db()
     if mdb is not None:
         try:
+            existing_same = mdb.anomalies.find_one({"anomaly_id": anomaly.anomaly_id}, {"_id": 0})
+            if existing_same:
+                return existing_same, False
+
             nearby = list(mdb.anomalies.find({
                 "latitude": {"$gte": lat - bbox, "$lte": lat + bbox},
                 "longitude": {"$gte": lon - bbox, "$lte": lon + bbox},
@@ -607,6 +611,13 @@ def insert_or_update_anomaly(
 
     conn = get_db_connection()
     cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM anomalies WHERE anomaly_id = ?", (anomaly.anomaly_id,))
+    existing_same = cursor.fetchone()
+    if existing_same:
+        res = dict(existing_same)
+        conn.close()
+        return res, False
 
     cursor.execute(
         """
@@ -734,33 +745,46 @@ def verify_anomaly(anomaly_id: str) -> Optional[dict]:
 
 
 def resolve_anomaly(anomaly_id: str) -> Optional[dict]:
-    """Mark an anomaly as repaired/resolved."""
+    """Mark an anomaly and its linked action tickets as repaired/resolved across DB backends."""
     now_ts = time.time()
+    mongo_doc = None
     mdb = get_mongo_db()
     if mdb is not None:
         try:
-            doc = mdb.anomalies.find_one_and_update(
+            mongo_doc = mdb.anomalies.find_one_and_update(
                 {"anomaly_id": anomaly_id},
                 {"$set": {"status": "resolved", "updated_at": now_ts}},
                 projection={"_id": 0},
                 return_document=True,
             )
-            if doc:
-                return doc
+            mdb.complaints.update_many(
+                {"anomaly_id": anomaly_id},
+                {"$set": {"status": "Resolved"}},
+            )
         except Exception:
             pass
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE anomalies SET status = 'resolved', updated_at = ? WHERE anomaly_id = ?",
-        (now_ts, anomaly_id),
-    )
-    conn.commit()
-    cursor.execute("SELECT * FROM anomalies WHERE anomaly_id = ?", (anomaly_id,))
-    row = cursor.fetchone()
-    conn.close()
-    return dict(row) if row else None
+    sqlite_doc = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE anomalies SET status = 'resolved', updated_at = ? WHERE anomaly_id = ?",
+            (now_ts, anomaly_id),
+        )
+        cursor.execute(
+            "UPDATE complaints SET status = 'Resolved' WHERE anomaly_id = ?",
+            (anomaly_id,),
+        )
+        conn.commit()
+        cursor.execute("SELECT * FROM anomalies WHERE anomaly_id = ?", (anomaly_id,))
+        row = cursor.fetchone()
+        sqlite_doc = dict(row) if row else None
+        conn.close()
+    except Exception:
+        pass
+
+    return mongo_doc or sqlite_doc
 
 
 def get_all_anomalies(
@@ -786,7 +810,9 @@ def get_all_anomalies(
                 filt["anomaly_type"] = anomaly_type
             if severity and severity != "all":
                 filt["severity"] = severity
-            if status and status != "all":
+            if status == "active":
+                filt["status"] = {"$ne": "resolved"}
+            elif status and status != "all":
                 filt["status"] = status
             return list(mdb.anomalies.find(filt, {"_id": 0}).sort("timestamp", -1).limit(limit))
         except Exception as e:
@@ -814,7 +840,9 @@ def get_all_anomalies(
         query += " AND severity = ?"
         params.append(severity)
 
-    if status and status != "all":
+    if status == "active":
+        query += " AND status != 'resolved'"
+    elif status and status != "all":
         query += " AND status = ?"
         params.append(status)
 
@@ -1091,28 +1119,36 @@ def get_all_complaints(status: Optional[str] = None, limit: int = 100) -> List[d
 
 
 def update_complaint_status(complaint_id: str, new_status: str) -> Optional[dict]:
+    mongo_doc = None
     mdb = get_mongo_db()
     if mdb is not None:
         try:
-            doc = mdb.complaints.find_one_and_update(
+            mongo_doc = mdb.complaints.find_one_and_update(
                 {"complaint_id": complaint_id},
                 {"$set": {"status": new_status}},
                 projection={"_id": 0},
                 return_document=True,
             )
-            if doc:
-                return doc
         except Exception:
             pass
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE complaints SET status = ? WHERE complaint_id = ?", (new_status, complaint_id))
-    conn.commit()
-    cursor.execute("SELECT * FROM complaints WHERE complaint_id = ?", (complaint_id,))
-    row = cursor.fetchone()
-    conn.close()
-    return dict(row) if row else None
+    sqlite_doc = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE complaints SET status = ? WHERE complaint_id = ?", (new_status, complaint_id))
+        conn.commit()
+        cursor.execute("SELECT * FROM complaints WHERE complaint_id = ?", (complaint_id,))
+        row = cursor.fetchone()
+        sqlite_doc = dict(row) if row else None
+        conn.close()
+    except Exception:
+        pass
+
+    result = mongo_doc or sqlite_doc
+    if result and new_status.lower() == "resolved" and result.get("anomaly_id"):
+        resolve_anomaly(result["anomaly_id"])
+    return result
 
 
 def get_stats() -> dict:
@@ -1120,7 +1156,7 @@ def get_stats() -> dict:
     mdb = get_mongo_db()
     if mdb is not None:
         try:
-            total_anomalies = mdb.anomalies.count_documents({})
+            total_anomalies = mdb.anomalies.count_documents({"status": {"$ne": "resolved"}})
             trips_list = list(mdb.trips.find({}, {"distance_km": 1, "road_quality_score": 1}))
             total_trips = len(trips_list)
             total_km = sum(float(t.get("distance_km") or 0.0) for t in trips_list)
@@ -1129,12 +1165,12 @@ def get_stats() -> dict:
             open_complaints = mdb.complaints.count_documents({"status": {"$ne": "Resolved"}})
 
             severity_counts = {}
-            for doc in mdb.anomalies.aggregate([{"$group": {"_id": "$severity", "count": {"$sum": 1}}}]):
+            for doc in mdb.anomalies.aggregate([{"$match": {"status": {"$ne": "resolved"}}}, {"$group": {"_id": "$severity", "count": {"$sum": 1}}}]):
                 if doc.get("_id"):
                     severity_counts[doc["_id"]] = doc["count"]
 
             type_counts = {}
-            for doc in mdb.anomalies.aggregate([{"$group": {"_id": "$anomaly_type", "count": {"$sum": 1}}}]):
+            for doc in mdb.anomalies.aggregate([{"$match": {"status": {"$ne": "resolved"}}}, {"$group": {"_id": "$anomaly_type", "count": {"$sum": 1}}}]):
                 if doc.get("_id"):
                     type_counts[doc["_id"]] = doc["count"]
 
@@ -1153,7 +1189,7 @@ def get_stats() -> dict:
     conn = get_db_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT COUNT(*) as total FROM anomalies;")
+    cursor.execute("SELECT COUNT(*) as total FROM anomalies WHERE status != 'resolved';")
     total_anomalies = cursor.fetchone()["total"]
 
     cursor.execute("SELECT COUNT(*) as total, SUM(distance_km) as km, AVG(road_quality_score) as avg_score FROM trips;")
@@ -1165,10 +1201,10 @@ def get_stats() -> dict:
     cursor.execute("SELECT COUNT(*) as open_cnt FROM complaints WHERE status != 'Resolved';")
     open_complaints = cursor.fetchone()["open_cnt"] or 0
 
-    cursor.execute("SELECT severity, COUNT(*) as count FROM anomalies GROUP BY severity;")
+    cursor.execute("SELECT severity, COUNT(*) as count FROM anomalies WHERE status != 'resolved' GROUP BY severity;")
     severity_counts = {r["severity"]: r["count"] for r in cursor.fetchall()}
 
-    cursor.execute("SELECT anomaly_type, COUNT(*) as count FROM anomalies GROUP BY anomaly_type;")
+    cursor.execute("SELECT anomaly_type, COUNT(*) as count FROM anomalies WHERE status != 'resolved' GROUP BY anomaly_type;")
     type_counts = {r["anomaly_type"]: r["count"] for r in cursor.fetchall()}
 
     conn.close()

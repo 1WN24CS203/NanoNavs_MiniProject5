@@ -575,22 +575,11 @@ export default function App() {
               </View>
             </View>
 
-            {/* Server Connection URL Config */}
+            {/* Telemetry Sync Status */}
             <View style={styles.settingsSection}>
-              <Text style={styles.sectionHeader}>CENTRAL BRAIN SERVER CONNECTION</Text>
-              <TextInput
-                style={styles.serverInput}
-                value={serverUrl}
-                onChangeText={(val) => {
-                  setServerUrl(val);
-                  setConfiguredServerUrl(val);
-                }}
-                placeholder="https://nanonavs.vercel.app or http://IP:8000"
-                placeholderTextColor="#71717a"
-                autoCapitalize="none"
-              />
+              <Text style={styles.sectionHeader}>TELEMETRY & BACKGROUND SYNC</Text>
               <Text style={styles.serverHint}>
-                Connects Expo native telemetry stream (including background service packets) to your live Vercel cloud or local PC server.
+                Encrypted real-time road telemetry and offline hazard queue are automatically synchronized while driving.
               </Text>
             </View>
 

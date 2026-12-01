@@ -1364,21 +1364,18 @@ if STATIC_DIR:
         Detects whether an incoming request on Vercel is from a mobile phone
         or requested with explicit mobile override.
         """
-        # 1. Query parameter override (?view=mobile or ?view=desktop)
-        view = request.query_params.get("view", "").lower()
-        if view == "mobile":
-            return True
-        if view in ("desktop", "civic", "pc"):
-            return False
-
-        # 2. Vercel deployment environment variable override
-        # Useful when deploying two separate Vercel projects from this repo:
-        # - Project 1 (Civic Brain): NANONAVS_APP_MODE=civic
-        # - Project 2 (Driver Rig):  NANONAVS_APP_MODE=mobile
+        # 1. Deployment environment variable override takes highest priority
         app_mode = os.getenv("NANONAVS_APP_MODE", "").lower()
         if app_mode in ("mobile", "driver"):
             return True
         if app_mode in ("civic", "brain", "desktop"):
+            return False
+
+        # 2. Query parameter override (?view=mobile or ?view=desktop)
+        view = request.query_params.get("view", "").lower()
+        if view == "mobile":
+            return True
+        if view in ("desktop", "civic", "pc"):
             return False
 
         # 3. User-Agent heuristic detection
@@ -1430,7 +1427,11 @@ if STATIC_DIR:
     @app.get("/admin")
     @app.get("/pc")
     async def serve_civic():
-        """Dedicated Platform Data Console route on Vercel."""
+        """Dedicated Platform Data Console route on Vercel (disabled when NANONAVS_APP_MODE=mobile)."""
+        if os.getenv("NANONAVS_APP_MODE", "").lower() in ("mobile", "driver"):
+            mobile_file = os.path.join(STATIC_DIR, "mobile.html")
+            if os.path.exists(mobile_file):
+                return FileResponse(mobile_file, headers=NO_CACHE_HEADERS)
         return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
 
     @app.get("/download")

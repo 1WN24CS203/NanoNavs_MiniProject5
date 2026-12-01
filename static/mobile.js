@@ -1236,11 +1236,6 @@ function initActionListeners() {
   // Refresh Hazards
   document.getElementById('btn-map-refresh').addEventListener('click', fetchUniversalHazards);
 
-  // Switch to Desktop Platform Console
-  document.getElementById('btn-desktop-switch').addEventListener('click', () => {
-    window.location.href = '/?view=desktop';
-  });
-
   // Force Update & Clear App Cache
   const clearCacheBtn = document.getElementById('btn-force-cache-clear');
   if (clearCacheBtn) {

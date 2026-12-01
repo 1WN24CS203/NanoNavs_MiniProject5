@@ -277,13 +277,16 @@ function buildCurrentFrame(gpsOverride) {
     latitude: 12.9716,
     longitude: 77.5946,
     altitude_m: 920,
+    heading: 0,
   };
   return {
     trip_id: telemetryState.tripId || `EXP-${Date.now()}`,
+    user_id: telemetryState.userId || 'guest_driver',
     timestamp: Date.now() / 1000,
     latitude: gps.latitude,
     longitude: gps.longitude,
     altitude_m: gps.altitude_m || 0,
+    heading: gps.heading || 0,
     accel_x: latestAccel.x,
     accel_y: latestAccel.y,
     accel_z: latestAccel.z,

@@ -35,10 +35,16 @@ const consoleState = {
   
   // Dynamic sync streams & timers
   eventSource: null,
+  sseConnected: false,
   ws: null,
   wsConnected: false,
+  wsRetries: 0,
+  wsReconnectTimer: null,
   deltaTimer: null,
   lastSyncTime: 0,
+  lastSuccessfulPoll: 0,
+  geoWatchId: null,
+  userHasPanned: false,
   
   // Active selected anomaly in sheet
   selectedAnomalyId: null,
@@ -367,7 +373,11 @@ function initConsoleMap() {
     attributionControl: false
   }).setView([12.9716, 77.5946], 13);
 
-  // Set default basemap: Google Maps Roadmap (Free, extreme zoom detail, zero missing tiles)
+  consoleState.map.on('dragstart', () => {
+    consoleState.userHasPanned = true;
+  });
+
+  // Set default basemap: Google Maps Roadmap
   const defaultKey = localStorage.getItem('nanonavs_basemap') || 'google_roadmap';
   consoleState.currentBasemapLayer = createBasemapLayer(defaultKey);
   consoleState.currentBasemapLayer.addTo(consoleState.map);
@@ -381,21 +391,105 @@ function initConsoleMap() {
   consoleState.anomalyMarkersGroup = L.layerGroup().addTo(consoleState.map);
   consoleState.peerDriversGroup = L.layerGroup().addTo(consoleState.map);
 
-  // Immediately center map on user's current GPS location
-  if (navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(
+  // Calibrate initial view from DB user coordinates if available while GPS resolves
+  if (consoleState.user && consoleState.user.last_latitude && consoleState.user.last_longitude) {
+    const dbLat = consoleState.user.last_latitude;
+    const dbLon = consoleState.user.last_longitude;
+    consoleState.userLocation = { lat: dbLat, lon: dbLon };
+    consoleState.map.setView([dbLat, dbLon], 14);
+    renderUserLocationBeacon(dbLat, dbLon, 50);
+  }
+
+  // Acquire & continuously track device location with desktop low-accuracy fallback
+  acquireConsoleLocation(true, true);
+}
+
+function acquireConsoleLocation(shouldCenter = true, startWatch = false) {
+  if (!consoleState.map) return;
+
+  const applyCoords = (latitude, longitude, accuracy, panNow) => {
+    consoleState.userLocation = { lat: latitude, lon: longitude };
+    renderUserLocationBeacon(latitude, longitude, accuracy);
+    if (panNow && consoleState.map) {
+      consoleState.map.setView([latitude, longitude], 15, { animate: true });
+    }
+    // Persist latest console location to DB for user calibration
+    if (consoleState.token) {
+      fetch('/api/drivers/location', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${consoleState.token}`
+        },
+        body: JSON.stringify({
+          user_id: consoleState.user ? consoleState.user.user_id : 'console_admin',
+          name: consoleState.user ? (consoleState.user.full_name || consoleState.user.username) : 'Console',
+          latitude,
+          longitude,
+          speed_kmh: 0,
+          heading: 0
+        })
+      }).catch(() => {});
+    }
+  };
+
+  const fallbackCenter = () => {
+    if (!shouldCenter || !consoleState.map) return;
+    if (consoleState.drivers && consoleState.drivers.length > 0 && consoleState.drivers[0].latitude) {
+      const drv = consoleState.drivers[0];
+      consoleState.map.setView([drv.latitude, drv.longitude], 15, { animate: true });
+      showToast(`Centered on active driver: ${drv.name || drv.user_id}`);
+    } else if (consoleState.user && consoleState.user.last_latitude && consoleState.user.last_longitude) {
+      consoleState.map.setView([consoleState.user.last_latitude, consoleState.user.last_longitude], 15, { animate: true });
+      renderUserLocationBeacon(consoleState.user.last_latitude, consoleState.user.last_longitude, 50);
+      showToast('Centered on last calibrated DB location');
+    } else if (consoleState.userLocation) {
+      consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
+    } else if (consoleState.anomalies && consoleState.anomalies.length > 0) {
+      const first = consoleState.anomalies[0];
+      consoleState.map.setView([first.latitude, first.longitude], 14, { animate: true });
+      showToast('Location unavailable — centered on latest report');
+    } else {
+      consoleState.map.setView([12.9716, 77.5946], 13);
+      showToast('Browser location unavailable — enable location permission');
+    }
+  };
+
+  if (!navigator.geolocation) {
+    fallbackCenter();
+    return;
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      applyCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, shouldCenter);
+      if (shouldCenter) {
+        showToast(`Centered on current location (±${Math.round(pos.coords.accuracy || 10)}m)`);
+      }
+    },
+    () => {
+      // Desktop browsers without GPS hardware often reject high-accuracy fixes: retry with Wi-Fi/IP accuracy
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          applyCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, shouldCenter);
+          if (shouldCenter) {
+            showToast(`Centered on approximate location (±${Math.round(pos.coords.accuracy || 50)}m)`);
+          }
+        },
+        () => fallbackCenter(),
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+      );
+    },
+    { enableHighAccuracy: true, timeout: 4500, maximumAge: 30000 }
+  );
+
+  if (startWatch && consoleState.geoWatchId === null) {
+    consoleState.geoWatchId = navigator.geolocation.watchPosition(
       (pos) => {
-        const { latitude, longitude, accuracy } = pos.coords;
-        consoleState.userLocation = { lat: latitude, lon: longitude };
-        if (consoleState.map) {
-          consoleState.map.setView([latitude, longitude], 14, { animate: true });
-          renderUserLocationBeacon(latitude, longitude, accuracy);
-        }
+        applyCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, !consoleState.userHasPanned);
       },
-      (err) => {
-        console.warn('Console GPS locating deferred:', err.message);
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+      () => {},
+      { enableHighAccuracy: false, maximumAge: 15000, timeout: 15000 }
     );
   }
 }
@@ -463,7 +557,9 @@ async function fetchUniversalDefects() {
     const res = await fetch(`/api/anomalies?limit=1000&_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json();
     consoleState.anomalies = data.anomalies || [];
-    consoleState.lastSyncTime = Date.now() / 1000;
+    consoleState.lastSyncTime = data.server_time || (Date.now() / 1000);
+    consoleState.lastSuccessfulPoll = Date.now();
+    updateSyncStatusBadge();
     filterAndRenderDefects();
     syncDefectsOnMap(consoleState.anomalies, false);
   } catch (err) {
@@ -697,6 +793,14 @@ function renderFleetRadarList() {
 function renderFleetMarkersOnMap() {
   if (!consoleState.peerDriversGroup) return;
 
+  const activeIds = new Set(consoleState.drivers.map((d) => d.user_id));
+  Object.keys(consoleState.peerMarkers).forEach((uid) => {
+    if (!activeIds.has(uid)) {
+      consoleState.peerDriversGroup.removeLayer(consoleState.peerMarkers[uid]);
+      delete consoleState.peerMarkers[uid];
+    }
+  });
+
   consoleState.drivers.forEach((driver) => {
     const { user_id, latitude, longitude, speed_kmh, heading, name } = driver;
     if (!latitude || !longitude) return;
@@ -714,10 +818,11 @@ function renderFleetMarkersOnMap() {
         iconAnchor: [14, 14]
       });
       const marker = L.marker([latitude, longitude], { icon }).addTo(consoleState.peerDriversGroup);
-      marker.bindPopup(`<strong>${name}</strong><br>Speed: ${Math.round(speed_kmh)} km/h`);
+      marker.bindPopup(`<strong>${name || user_id}</strong><br>Speed: ${Math.round(speed_kmh || 0)} km/h`);
       consoleState.peerMarkers[user_id] = marker;
     } else {
       consoleState.peerMarkers[user_id].setLatLng([latitude, longitude]);
+      consoleState.peerMarkers[user_id].setPopupContent(`<strong>${name || user_id}</strong><br>Speed: ${Math.round(speed_kmh || 0)} km/h`);
       const el = consoleState.peerMarkers[user_id].getElement();
       if (el) {
         const ptr = el.querySelector('.nav-vehicle-pointer');
@@ -889,28 +994,8 @@ function initDockControls() {
   const centerBtn = document.getElementById('ctrl-center-btn');
   if (centerBtn) {
     centerBtn.addEventListener('click', () => {
-      if (!consoleState.map) return;
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            const { latitude, longitude, accuracy } = pos.coords;
-            consoleState.userLocation = { lat: latitude, lon: longitude };
-            consoleState.map.setView([latitude, longitude], 15, { animate: true });
-            renderUserLocationBeacon(latitude, longitude, accuracy);
-            showToast(`Centered on current location (±${Math.round(accuracy || 5)}m)`);
-          },
-          () => {
-            if (consoleState.userLocation) {
-              consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
-            } else {
-              consoleState.map.setView([12.9716, 77.5946], 13);
-            }
-          },
-          { enableHighAccuracy: true, timeout: 6000 }
-        );
-      } else if (consoleState.userLocation) {
-        consoleState.map.setView([consoleState.userLocation.lat, consoleState.userLocation.lon], 15, { animate: true });
-      }
+      consoleState.userHasPanned = false;
+      acquireConsoleLocation(true, false);
     });
   }
   const refreshBtn = document.getElementById('ctrl-refresh-btn');
@@ -1055,18 +1140,21 @@ function initSSE() {
     consoleState.eventSource = new EventSource('/api/stream/events');
 
     consoleState.eventSource.onopen = () => {
-      setSyncBadge(true, 'Live Push Sync');
+      consoleState.sseConnected = true;
+      updateSyncStatusBadge();
     };
 
     consoleState.eventSource.onmessage = (e) => {
       try {
+        consoleState.sseConnected = true;
         const msg = JSON.parse(e.data);
         handleLiveEvent(msg);
       } catch (err) {}
     };
 
     consoleState.eventSource.onerror = () => {
-      setSyncBadge(false, 'Delta Sync Active');
+      consoleState.sseConnected = false;
+      updateSyncStatusBadge();
     };
   } catch (err) {
     console.warn('SSE connection warning:', err);
@@ -1099,17 +1187,24 @@ function playNotificationChime(type) {
 function initWebSocket() {
   const loc = window.location;
   const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${wsProto}//${loc.host}/ws?client_id=console_${Math.random().toString(36).substring(2, 7)}&role=staff`;
+  const clientId = `console_${Math.random().toString(36).substring(2, 7)}`;
+  const wsUrl = `${wsProto}//${loc.host}/ws/${clientId}`;
+
+  if (consoleState.wsReconnectTimer) {
+    clearTimeout(consoleState.wsReconnectTimer);
+    consoleState.wsReconnectTimer = null;
+  }
 
   try {
     if (consoleState.ws) {
-      try { consoleState.ws.close(); } catch(err) {}
+      try { consoleState.ws.close(); } catch (err) {}
     }
     consoleState.ws = new WebSocket(wsUrl);
-    
+
     consoleState.ws.onopen = () => {
       consoleState.wsConnected = true;
-      setSyncBadge(true, 'Live Engine Sync');
+      consoleState.wsRetries = 0;
+      updateSyncStatusBadge();
     };
 
     consoleState.ws.onmessage = (event) => {
@@ -1121,15 +1216,31 @@ function initWebSocket() {
 
     consoleState.ws.onclose = () => {
       consoleState.wsConnected = false;
-      setSyncBadge(false, 'Sync Reconnecting...');
-      setTimeout(initWebSocket, 2500);
+      updateSyncStatusBadge();
+      const backoffMs = Math.min(30000, 2500 * Math.pow(2, Math.min(consoleState.wsRetries, 4)));
+      consoleState.wsRetries += 1;
+      consoleState.wsReconnectTimer = setTimeout(initWebSocket, backoffMs);
     };
 
     consoleState.ws.onerror = () => {
       consoleState.wsConnected = false;
+      updateSyncStatusBadge();
     };
   } catch (e) {
-    // WebSocket not supported or blocked; SSE + Delta sync handle everything
+    consoleState.wsConnected = false;
+    updateSyncStatusBadge();
+  }
+}
+
+function updateSyncStatusBadge() {
+  if (consoleState.wsConnected) {
+    setSyncBadge(true, 'Live Engine Sync');
+  } else if (consoleState.sseConnected) {
+    setSyncBadge(true, 'Live Push Sync');
+  } else if (consoleState.lastSuccessfulPoll && (Date.now() - consoleState.lastSuccessfulPoll) < 12000) {
+    setSyncBadge(true, 'Real-Time Sync');
+  } else {
+    setSyncBadge(false, 'Sync Reconnecting...');
   }
 }
 
@@ -1157,8 +1268,9 @@ function handleLiveEvent(msg) {
       consoleState.anomalies.unshift(anom);
     }
     filterAndRenderDefects();
-    syncDefectsOnMap([anom], true); // Pulse this specific marker!
+    syncDefectsOnMap([anom], true);
     fetchPlatformStats();
+    fetchActionTickets();
     showToast(`🚨 New Road Hazard: ${anom.severity.toUpperCase()} ${anom.anomaly_type.replace('_', ' ')} (${anom.address || 'Road'})`);
     playNotificationChime(anom.severity);
   } else if (msg.type === 'ANOMALY_VERIFIED') {
@@ -1169,6 +1281,8 @@ function handleLiveEvent(msg) {
       filterAndRenderDefects();
       syncDefectsOnMap([anom], true);
       showToast(`✅ Hazard Verified: ${msg.anomaly_id} (${anom.verified_count} passes)`);
+    } else {
+      fetchUniversalDefects();
     }
     fetchPlatformStats();
   } else if (msg.type === 'ANOMALY_RESOLVED') {
@@ -1181,7 +1295,18 @@ function handleLiveEvent(msg) {
     filterAndRenderDefects();
     fetchPlatformStats();
     showToast(`🔧 Hazard Resolved: ${msg.anomaly_id}`);
-  } else if (msg.type === 'DRIVER_MOVED' || msg.type === 'DRIVER_DISCONNECTED') {
+  } else if (msg.type === 'DRIVER_MOVED' && msg.driver) {
+    const drv = msg.driver;
+    const idx = consoleState.drivers.findIndex((d) => d.user_id === drv.user_id);
+    if (idx >= 0) consoleState.drivers[idx] = drv;
+    else consoleState.drivers.unshift(drv);
+    const badgeEl = document.getElementById('active-drivers-badge');
+    if (badgeEl) badgeEl.innerText = `${consoleState.drivers.length} Fleet Units Online`;
+    const tabCntEl = document.getElementById('fleet-count-tab');
+    if (tabCntEl) tabCntEl.innerText = consoleState.drivers.length;
+    renderFleetRadarList();
+    renderFleetMarkersOnMap();
+  } else if (msg.type === 'DRIVER_DISCONNECTED') {
     fetchActiveFleetDrivers();
   } else if (msg.type === 'TRIP_STARTED') {
     showToast(`🚗 Driver Active: Trip ${msg.trip_id} started (${msg.route_name || 'Active Road'})`);
@@ -1191,48 +1316,78 @@ function handleLiveEvent(msg) {
     showToast(`🏁 Trip Concluded: Quality Score ${msg.road_quality_score}/100 • ${msg.distance_km} km`);
     fetchPlatformStats();
     fetchActiveFleetDrivers();
+    fetchUniversalDefects();
   } else if (msg.type === 'COMPLAINT_FILED') {
     fetchActionTickets();
     fetchPlatformStats();
     showToast(`📋 Action Ticket Filed: ${msg.ticket ? msg.ticket.ticket_id : 'Repair Dispatch'}`);
+  } else if (msg.type === 'SYSTEM_DATA_RESET') {
+    consoleState.anomalies = [];
+    consoleState.drivers = [];
+    consoleState.complaints = [];
+    filterAndRenderDefects();
+    syncDefectsOnMap([], false);
+    renderFleetRadarList();
+    renderFleetMarkersOnMap();
+    fetchPlatformStats();
+    fetchActionTickets();
   }
 }
 
 /**
- * Delta polling: ensures 100% universal map sync even if mobile network reconnects.
+ * Delta polling: ensures 100% universal real-time sync across all clients & serverless instances.
  */
 function startDeltaSyncPolling() {
   if (consoleState.deltaTimer) return;
+  let pollTicks = 0;
   consoleState.deltaTimer = setInterval(async () => {
+    pollTicks += 1;
     try {
       const since = consoleState.lastSyncTime || 0;
-      const res = await fetch(`/api/anomalies/latest?since=${since}`);
+      const res = await fetch(`/api/anomalies/latest?since=${since}&_t=${Date.now()}`, { cache: 'no-store' });
       if (res.ok) {
+        consoleState.lastSuccessfulPoll = Date.now();
+        updateSyncStatusBadge();
         const data = await res.json();
         if (data.anomalies && data.anomalies.length > 0) {
+          const updatedBatch = [];
           data.anomalies.forEach((a) => {
+            if (a.status === 'resolved') {
+              const marker = consoleState.anomalyMarkers[a.anomaly_id];
+              if (marker && consoleState.anomalyMarkersGroup) {
+                consoleState.anomalyMarkersGroup.removeLayer(marker);
+                delete consoleState.anomalyMarkers[a.anomaly_id];
+              }
+              consoleState.anomalies = consoleState.anomalies.filter((x) => x.anomaly_id !== a.anomaly_id);
+              return;
+            }
             const idx = consoleState.anomalies.findIndex((x) => x.anomaly_id === a.anomaly_id);
             if (idx >= 0) {
               consoleState.anomalies[idx] = a;
             } else {
               consoleState.anomalies.unshift(a);
             }
+            updatedBatch.push(a);
           });
           filterAndRenderDefects();
-          syncDefectsOnMap(data.anomalies, true);
+          if (updatedBatch.length > 0) {
+            syncDefectsOnMap(updatedBatch, true);
+            const first = updatedBatch[0];
+            showToast(`⚡ Synced: ${first.severity.toUpperCase()} ${first.anomaly_type.replace('_', ' ')}`);
+            playNotificationChime(first.severity);
+          }
           fetchPlatformStats();
-
-          const first = data.anomalies[0];
-          showToast(`⚡ Synced: ${first.severity.toUpperCase()} ${first.anomaly_type.replace('_', ' ')}`);
-          playNotificationChime(first.severity);
+          fetchActionTickets();
         }
         if (data.server_time) consoleState.lastSyncTime = data.server_time;
       }
-      // Periodically refresh active fleet units and stats timer-to-timer
       fetchActiveFleetDrivers();
-      fetchPlatformStats();
+      if (pollTicks % 3 === 0) {
+        fetchPlatformStats();
+        fetchActionTickets();
+      }
     } catch (e) {
-      // Offline or transient network issue
+      updateSyncStatusBadge();
     }
   }, 3000);
 }

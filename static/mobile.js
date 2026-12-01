@@ -596,7 +596,10 @@ function openTripReport(data, distanceKm) {
   const pts = data.points_earned !== undefined ? data.points_earned : Math.min(9, Math.max(1, Math.round(distanceKm * 1.0)));
   document.getElementById('report-earned-pts').innerText = pts;
   
-  if (mobileState.user) {
+  if (data.calibrated_user) {
+    mobileState.user = data.calibrated_user;
+    updateUserUI();
+  } else if (mobileState.user) {
     if (data.new_points_balance !== undefined && data.new_points_balance !== null) {
       mobileState.user.points_balance = data.new_points_balance;
     } else {
@@ -815,10 +818,13 @@ function dispatchSensorPacket(xG, yG, zG, forcedDb) {
 
   const frame = {
     trip_id: mobileState.tripId,
+    user_id: mobileState.user ? mobileState.user.user_id : 'guest_driver',
+    driver_name: mobileState.user ? (mobileState.user.full_name || mobileState.user.username) : 'Mobile Driver',
     timestamp: timestamp,
     latitude: mobileState.lastGps.lat,
     longitude: mobileState.lastGps.lon,
     altitude_m: mobileState.lastGps.alt,
+    heading: mobileState.lastHeading || 0,
     accel_x: xG,
     accel_y: yG,
     accel_z: zG,
@@ -1143,22 +1149,29 @@ function initActionListeners() {
   // Flag Hazard Button
   document.getElementById('btn-mobile-flag').addEventListener('click', async () => {
     try {
-      await fetch('/api/anomalies/report', {
+      const headers = { 'Content-Type': 'application/json' };
+      if (mobileState.token) headers['Authorization'] = `Bearer ${mobileState.token}`;
+      const res = await fetch('/api/anomalies/report', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           anomaly_type: 'pothole',
           severity: 'high',
           latitude: mobileState.lastGps.lat,
           longitude: mobileState.lastGps.lon,
+          user_id: mobileState.user ? mobileState.user.user_id : 'guest_driver',
           description: 'Citizen driver flagged road hazard'
         })
       });
-      alert('Hazard logged! +2 Points awarded on server verification.');
-      if (mobileState.user) {
+      const data = await res.json();
+      if (data && data.calibrated_user) {
+        mobileState.user = data.calibrated_user;
+        updateUserUI();
+      } else if (mobileState.user) {
         mobileState.user.points_balance += 2;
         updateUserUI();
       }
+      showMobileToast('Hazard logged! +2 NanoPoints calibrated.');
     } catch (e) {
       console.warn('Flag error:', e);
     }

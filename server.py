@@ -200,10 +200,13 @@ class StartTripRequest(BaseModel):
 class FrameDataRequest(BaseModel):
     trip_id: str
     frame_id: Optional[str] = None
+    user_id: Optional[str] = None
+    driver_name: Optional[str] = None
     timestamp: float
     latitude: float
     longitude: float
     altitude_m: Optional[float] = 0.0
+    heading: Optional[float] = 0.0
     accel_x: float
     accel_y: float
     accel_z: float
@@ -213,6 +216,16 @@ class FrameDataRequest(BaseModel):
     speed_kmh: float = 0.0
     decibel_level: Optional[float] = 0.0
     dominant_frequency_hz: Optional[float] = 0.0
+
+
+class DriverLocationRequest(BaseModel):
+    user_id: str = "guest_driver"
+    name: Optional[str] = None
+    latitude: float
+    longitude: float
+    speed_kmh: float = 0.0
+    heading: float = 0.0
+    trip_id: Optional[str] = ""
 
 
 class EndTripRequest(BaseModel):
@@ -236,6 +249,7 @@ class ManualReportRequest(BaseModel):
     description: str = "Citizen reported road anomaly"
     address: Optional[str] = ""
     city: Optional[str] = "Bengaluru"
+    user_id: Optional[str] = None
 
 
 class ComplaintRequest(BaseModel):
@@ -355,8 +369,42 @@ async def list_my_coupons(request: Request):
 
 @app.get("/api/drivers")
 async def list_active_drivers():
-    """Returns real-time fleet of active mobile phone drivers for universal map."""
-    return {"count": len(manager.active_drivers), "drivers": list(manager.active_drivers.values())}
+    """Returns real-time fleet of active mobile phone drivers from DB + live sockets."""
+    merged: Dict[str, dict] = {}
+    for drv in database.get_active_drivers(max_age_sec=120.0):
+        merged[drv["user_id"]] = drv
+    now = time.time()
+    for cid, drv in list(manager.active_drivers.items()):
+        if now - drv.get("updated_at", 0) <= 120.0:
+            merged[cid] = drv
+    drivers_list = sorted(merged.values(), key=lambda d: d.get("updated_at", 0), reverse=True)
+    return {"count": len(drivers_list), "drivers": drivers_list, "server_time": now}
+
+
+@app.post("/api/drivers/location")
+async def update_driver_location_rest(req: DriverLocationRequest, request: Request):
+    """REST endpoint for real-time driver GPS tracking and user location calibration."""
+    auth_user = extract_current_user(request)
+    uid = auth_user["user_id"] if auth_user else req.user_id
+    dname = (auth_user.get("full_name") or auth_user.get("username")) if auth_user else req.name
+
+    driver_doc = database.upsert_active_driver(
+        user_id=uid,
+        latitude=req.latitude,
+        longitude=req.longitude,
+        speed_kmh=req.speed_kmh,
+        heading=req.heading,
+        name=dname,
+        trip_id=req.trip_id or "",
+    )
+    manager.active_drivers[uid] = driver_doc
+    database.calibrate_user_telemetry(uid, latitude=req.latitude, longitude=req.longitude)
+    await manager.broadcast({
+        "type": "DRIVER_MOVED",
+        "driver": driver_doc,
+        "active_drivers_count": len(manager.active_drivers),
+    })
+    return {"status": "ok", "driver": driver_doc}
 
 @app.get("/api/config")
 async def get_config():
@@ -445,10 +493,10 @@ async def sse_event_stream(request: Request):
 @app.get("/api/anomalies/latest")
 async def get_latest_anomalies(since: float = Query(0.0)):
     """Fetch newly detected or updated anomalies since a given unix timestamp for dynamic map sync."""
-    all_anoms = database.get_all_anomalies(limit=500)
     if since > 0.0:
-        filtered = [a for a in all_anoms if a.get("timestamp", 0) > since]
+        filtered = database.get_anomalies_since(since=since, limit=500)
         return {"count": len(filtered), "anomalies": filtered, "server_time": time.time()}
+    all_anoms = database.get_all_anomalies(limit=500)
     return {"count": len(all_anoms), "anomalies": all_anoms, "server_time": time.time()}
 
 
@@ -474,12 +522,15 @@ async def get_anomalies(
         status=status,
         limit=limit,
     )
-    return {"count": len(results), "anomalies": results}
+    return {"count": len(results), "anomalies": results, "server_time": time.time()}
 
 
 @app.post("/api/anomalies/report")
-async def report_manual_anomaly(req: ManualReportRequest):
-    """Allows manual citizen or field verification of a road anomaly."""
+async def report_manual_anomaly(req: ManualReportRequest, request: Request):
+    """Allows manual citizen or field verification of a road anomaly and calibrates the user."""
+    auth_user = extract_current_user(request)
+    uid = auth_user["user_id"] if auth_user else req.user_id
+
     try:
         atype = AnomalyType(req.anomaly_type)
     except ValueError:
@@ -507,6 +558,16 @@ async def report_manual_anomaly(req: ManualReportRequest):
         city=req.city or "",
     )
 
+    calibrated_user = None
+    if uid:
+        calibrated_user = database.calibrate_user_telemetry(
+            user_id=uid,
+            delta_anomalies=1,
+            delta_points=2,
+            latitude=req.latitude,
+            longitude=req.longitude,
+        )
+
     # Broadcast to all universal map users immediately
     await manager.broadcast({
         "type": "ANOMALY_ALERT",
@@ -514,7 +575,13 @@ async def report_manual_anomaly(req: ManualReportRequest):
         "anomaly": record,
     })
 
-    return {"status": "ok", "is_new": is_new, "anomaly": record}
+    return {
+        "status": "ok",
+        "is_new": is_new,
+        "anomaly": record,
+        "calibrated_user": calibrated_user,
+        "server_time": time.time(),
+    }
 
 
 @app.post("/api/anomalies/{anomaly_id}/verify")
@@ -821,11 +888,16 @@ async def geocode_query(q: str = Query(...)):
 # ── Trip Lifecycle & Live Frame Telemetry Ingestion ───────────────────────────
 
 @app.post("/api/trip/start")
-async def start_trip(req: StartTripRequest):
+async def start_trip(req: StartTripRequest, request: Request):
     """
-    Initializes a new trip session. Prepares the detector and notifies universal map.
+    Initializes a new trip session. Prepares the detector, registers live driver position,
+    calibrates user coordinates in the DB, and notifies universal map.
     """
     trip_id = req.trip_id
+    auth_user = extract_current_user(request)
+    uid = auth_user["user_id"] if auth_user else req.user_id
+    dname = (auth_user.get("full_name") or auth_user.get("username")) if auth_user else None
+
     trip_detectors[trip_id] = AnomalyDetector(
         window_size=5,
         min_confidence=0.4,
@@ -836,45 +908,102 @@ async def start_trip(req: StartTripRequest):
     trip_frames[trip_id] = []
     trip_metadata[trip_id] = {
         "trip_id": trip_id,
-        "user_id": req.user_id,
+        "user_id": uid,
+        "driver_name": dname,
         "route_name": req.route_name,
         "start_lat": req.start_lat,
         "start_lon": req.start_lon,
         "end_lat": req.end_lat,
         "end_lon": req.end_lon,
         "start_time": time.time(),
+        "last_loc_broadcast": 0.0,
         "anomalies": [],
     }
+
+    if req.start_lat and req.start_lon:
+        driver_doc = database.upsert_active_driver(
+            user_id=uid,
+            latitude=req.start_lat,
+            longitude=req.start_lon,
+            speed_kmh=0.0,
+            heading=0.0,
+            name=dname,
+            trip_id=trip_id,
+        )
+        manager.active_drivers[uid] = driver_doc
+        database.calibrate_user_telemetry(uid, latitude=req.start_lat, longitude=req.start_lon)
+        await manager.broadcast({
+            "type": "DRIVER_MOVED",
+            "driver": driver_doc,
+            "active_drivers_count": len(manager.active_drivers),
+        })
 
     await manager.broadcast({
         "type": "TRIP_STARTED",
         "trip_id": trip_id,
         "route_name": req.route_name,
-        "user_id": req.user_id,
+        "user_id": uid,
         "start_coords": [req.start_lat, req.start_lon],
         "end_coords": [req.end_lat, req.end_lon],
     })
 
-    return {"status": "started", "trip_id": trip_id}
+    return {"status": "started", "trip_id": trip_id, "user_id": uid}
 
 
 @app.post("/api/trip/frame")
-async def ingest_sensor_frame(req: FrameDataRequest):
+async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
     """
-    Ingests high-rate real-time telemetry from phone. Runs PhoneHandlingGuard and AnomalyDetector.
-    If an anomaly is detected, saves to DB and broadcasts alert in real-time to all clients.
+    Ingests high-rate real-time telemetry from phone. Updates live driver location on map,
+    runs PhoneHandlingGuard and AnomalyDetector, and persists detections in real time.
     """
     trip_id = req.trip_id
     detector = trip_detectors.get(trip_id)
     if not detector:
-        # Create ad-hoc detector if not explicitly started (enforces 15 km/h driving speed)
         detector = AnomalyDetector(window_size=5, min_confidence=0.4, enable_handling_guard=True, min_speed_kmh=15.0)
         trip_detectors[trip_id] = detector
         trip_frames[trip_id] = []
-        trip_metadata[trip_id] = {"trip_id": trip_id, "anomalies": [], "start_time": time.time()}
+        trip_metadata[trip_id] = {
+            "trip_id": trip_id,
+            "user_id": req.user_id or "guest_driver",
+            "driver_name": req.driver_name,
+            "anomalies": [],
+            "start_time": time.time(),
+            "last_loc_broadcast": 0.0,
+        }
+
+    meta = trip_metadata[trip_id]
+    auth_user = extract_current_user(request)
+    uid = (auth_user["user_id"] if auth_user else None) or req.user_id or meta.get("user_id") or "guest_driver"
+    dname = (
+        (auth_user.get("full_name") or auth_user.get("username")) if auth_user else None
+    ) or req.driver_name or meta.get("driver_name")
+    meta["user_id"] = uid
+    if dname:
+        meta["driver_name"] = dname
+
+    # Always update real-time driver position on server & database (even if stationary < 15 km/h)
+    now = time.time()
+    if req.latitude and req.longitude:
+        driver_doc = database.upsert_active_driver(
+            user_id=uid,
+            latitude=req.latitude,
+            longitude=req.longitude,
+            speed_kmh=req.speed_kmh,
+            heading=req.heading or 0.0,
+            name=dname,
+            trip_id=trip_id,
+        )
+        manager.active_drivers[uid] = driver_doc
+        if now - meta.get("last_loc_broadcast", 0.0) >= 1.0:
+            meta["last_loc_broadcast"] = now
+            database.calibrate_user_telemetry(uid, latitude=req.latitude, longitude=req.longitude)
+            await manager.broadcast({
+                "type": "DRIVER_MOVED",
+                "driver": driver_doc,
+                "active_drivers_count": len(manager.active_drivers),
+            })
 
     # HARD GATE: Reject road anomaly detection if vehicle is stationary or moving under 15 km/h
-    # Road anomalies (potholes, bumps) can only physically occur when driving on a road.
     if req.speed_kmh < 15.0:
         return {"detected": False, "reason": "vehicle_speed_below_threshold", "speed_kmh": req.speed_kmh}
 
@@ -921,10 +1050,15 @@ async def ingest_sensor_frame(req: FrameDataRequest):
     if detection:
         trip_metadata[trip_id]["anomalies"].append(detection)
 
-        # Save to SQLite
         record, is_new = database.insert_or_update_anomaly(
             anomaly=detection,
             trip_id=trip_id,
+        )
+        database.calibrate_user_telemetry(
+            uid,
+            delta_anomalies=1,
+            latitude=req.latitude,
+            longitude=req.longitude,
         )
 
         # Broadcast live anomaly alert to universal map
@@ -945,17 +1079,19 @@ async def ingest_sensor_frame(req: FrameDataRequest):
 
 
 @app.post("/api/trip/end")
-async def end_trip(req: EndTripRequest):
+async def end_trip(req: EndTripRequest, request: Request):
     """
     Concludes a trip session, calculates Road Quality Score (0-100),
-    generates incident narrative, persists record, and broadcasts completion.
+    calibrates user profile in DB, persists record, and broadcasts completion.
     """
     trip_id = req.trip_id
     frames = trip_frames.get(trip_id, [])
     meta = trip_metadata.get(trip_id, {})
     detected = meta.get("anomalies", [])
 
-    # If frontend provided additional detections (e.g., from web worker)
+    auth_user = extract_current_user(request)
+    user_id = (auth_user["user_id"] if auth_user else None) or req.user_id or meta.get("user_id") or "guest_driver"
+
     if req.detected_anomalies:
         for da_dict in req.detected_anomalies:
             try:
@@ -974,7 +1110,6 @@ async def end_trip(req: EndTripRequest):
 
     duration_sec = req.duration_sec or (time.time() - meta.get("start_time", time.time()))
 
-    # Generate incident report and quality score
     generator = ReportGenerator()
     report = generator.generate(
         anomalies=detected,
@@ -983,15 +1118,17 @@ async def end_trip(req: EndTripRequest):
         total_frames=max(len(frames), 1),
     )
 
-    # Save trip to SQLite
+    end_lat = req.end_lat or meta.get("end_lat", 0.0)
+    end_lon = req.end_lon or meta.get("end_lon", 0.0)
+
     saved_trip = database.save_trip(
         trip_id=trip_id,
-        user_id=req.user_id or meta.get("user_id", "guest_driver"),
+        user_id=user_id,
         route_name=report.route_name,
         start_lat=req.start_lat or meta.get("start_lat", 0.0),
         start_lon=req.start_lon or meta.get("start_lon", 0.0),
-        end_lat=req.end_lat or meta.get("end_lat", 0.0),
-        end_lon=req.end_lon or meta.get("end_lon", 0.0),
+        end_lat=end_lat,
+        end_lon=end_lon,
         distance_km=distance_km,
         duration_sec=duration_sec,
         frames_count=len(frames),
@@ -1001,19 +1138,27 @@ async def end_trip(req: EndTripRequest):
         ai_narrative=report.ai_narrative,
     )
 
-    # Clean up session memory
+    # Clean up session memory and active driver marker
     trip_detectors.pop(trip_id, None)
     trip_frames.pop(trip_id, None)
     trip_metadata.pop(trip_id, None)
+    database.remove_active_driver(user_id)
+    await manager.remove_driver(user_id)
 
-    # Award single-digit driver reward points (1 pt per km + 2 pts per anomaly, capped at single digit 1-9)
-    user_id = req.user_id or meta.get("user_id", "guest_driver")
+    # Award single-digit driver reward points and calibrate user's DB profile
     dist_pts = max(1, int(round(distance_km * 1.0)))
     anom_pts = len(detected) * 2
     points_earned = min(9, dist_pts + anom_pts)
-    new_points_balance = database.award_user_points(user_id, points_earned, f"Trip {trip_id}")
+    calibrated_user = database.calibrate_user_telemetry(
+        user_id=user_id,
+        delta_km=distance_km,
+        delta_anomalies=len(detected) if not frames else 0,
+        delta_points=points_earned,
+        latitude=end_lat if end_lat else None,
+        longitude=end_lon if end_lon else None,
+    )
+    new_points_balance = calibrated_user["points_balance"] if calibrated_user else 0
 
-    # Broadcast trip end
     await manager.broadcast({
         "type": "TRIP_ENDED",
         "trip_id": trip_id,
@@ -1028,6 +1173,7 @@ async def end_trip(req: EndTripRequest):
         "saved_trip": saved_trip,
         "points_earned": points_earned,
         "new_points_balance": new_points_balance,
+        "calibrated_user": calibrated_user,
     }
 
 
@@ -1138,8 +1284,7 @@ async def run_simulation(req: SimulateTripRequest):
 
 # ── Real-Time WebSocket Endpoint ─────────────────────────────────────────────
 
-@app.websocket("/ws/{client_id}")
-async def websocket_endpoint(websocket: WebSocket, client_id: str):
+async def _handle_websocket(websocket: WebSocket, client_id: str):
     await manager.connect(client_id, websocket)
     try:
         while True:
@@ -1147,11 +1292,21 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
             msg_type = data.get("type")
 
             if msg_type == "DRIVER_LOCATION":
+                lat = data.get("latitude")
+                lon = data.get("longitude")
+                if lat is not None and lon is not None:
+                    database.upsert_active_driver(
+                        user_id=client_id,
+                        latitude=lat,
+                        longitude=lon,
+                        speed_kmh=data.get("speed_kmh", 0.0),
+                        heading=data.get("heading", 0.0),
+                        name=data.get("name"),
+                    )
                 await manager.update_driver_location(client_id, data)
             elif msg_type == "PING":
                 await websocket.send_json({"type": "PONG", "timestamp": time.time()})
             elif msg_type == "MANUAL_ALERT":
-                # User tapped quick anomaly report
                 lat = data.get("latitude")
                 lon = data.get("longitude")
                 if lat and lon:
@@ -1176,6 +1331,17 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
     except Exception:
         manager.disconnect(client_id)
         await manager.remove_driver(client_id)
+
+
+@app.websocket("/ws")
+async def websocket_query_endpoint(websocket: WebSocket):
+    client_id = websocket.query_params.get("client_id") or f"ws_{int(time.time() * 1000) % 100000}"
+    await _handle_websocket(websocket, client_id)
+
+
+@app.websocket("/ws/{client_id}")
+async def websocket_endpoint(websocket: WebSocket, client_id: str):
+    await _handle_websocket(websocket, client_id)
 
 
 # ── Static File Mount for Mobile PWA ─────────────────────────────────────────

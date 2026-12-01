@@ -177,12 +177,16 @@ export default function App() {
         ? serverResponse.new_points_balance
         : (user.points_balance || 0) + earned;
 
-    setUser((prev) => ({
-      ...prev,
-      points_balance: newBal,
-      km_driven: parseFloat(((prev.km_driven || 0) + dist).toFixed(1)),
-      anomalies_reported: (prev.anomalies_reported || 0) + hazards,
-    }));
+    if (serverResponse?.calibrated_user) {
+      setUser(serverResponse.calibrated_user);
+    } else {
+      setUser((prev) => ({
+        ...prev,
+        points_balance: newBal,
+        km_driven: parseFloat(((prev.km_driven || 0) + dist).toFixed(1)),
+        anomalies_reported: (prev.anomalies_reported || 0) + hazards,
+      }));
+    }
 
     setTripReportModal(true);
   };

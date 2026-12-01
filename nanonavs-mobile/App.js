@@ -8,14 +8,21 @@ import {
   TextInput,
   Modal,
   Alert,
-  Image,
   Dimensions,
   SafeAreaView,
   StatusBar,
-  Platform
+  Platform,
+  AppState
 } from 'react-native';
-import { Accelerometer, Gyroscope } from 'expo-sensors';
-import * as Location from 'expo-location';
+import {
+  subscribeTelemetryState,
+  startBackgroundTrip,
+  stopBackgroundTrip,
+  restoreBackgroundTripIfActive,
+  setConfiguredServerUrl,
+  flushOfflineFrames,
+  incrementManualHazard
+} from './backgroundTelemetry';
 
 const { width } = Dimensions.get('window');
 
@@ -26,7 +33,6 @@ export default function App() {
   // Navigation
   const [currentTab, setCurrentTab] = useState('cockpit'); // 'cockpit' | 'rewards' | 'profile'
   const [serverUrl, setServerUrl] = useState(DEFAULT_SERVER_URL);
-  const [serverStatus, setServerStatus] = useState('Online');
 
   // Authentication State
   const [user, setUser] = useState({
@@ -42,11 +48,14 @@ export default function App() {
   const [authModalVisible, setAuthModalVisible] = useState(false);
   const [isSignup, setIsSignup] = useState(false);
   const [authUsername, setAuthUsername] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authFullName, setAuthFullName] = useState('');
 
-  // Trip & Cockpit Telemetry
+  // Trip & Cockpit Telemetry (Synced with headless backgroundTelemetry engine)
   const [tripActive, setTripActive] = useState(false);
+  const [backgroundMode, setBackgroundMode] = useState('standby');
+  const [permissionLabel, setPermissionLabel] = useState('Standby');
   const [speed, setSpeed] = useState(0);
   const [verticalG, setVerticalG] = useState(1.0);
   const [gyroVal, setGyroVal] = useState(0.0);
@@ -54,8 +63,10 @@ export default function App() {
   const [roadScore, setRoadScore] = useState(100);
   const [handlingAlert, setHandlingAlert] = useState(false);
   const [packetsStreamed, setPacketsStreamed] = useState(0);
+  const [queuedPackets, setQueuedPackets] = useState(0);
   const [tripDistanceKm, setTripDistanceKm] = useState(0.0);
   const [hazardsCount, setHazardsCount] = useState(0);
+  const [lastGps, setLastGps] = useState(null);
 
   // Rewards & Coupons
   const [activeRewardsTab, setActiveRewardsTab] = useState('store'); // 'store' | 'vouchers'
@@ -72,21 +83,47 @@ export default function App() {
   const [tripReportModal, setTripReportModal] = useState(false);
   const [lastEarnedPoints, setLastEarnedPoints] = useState(2);
 
-  // Sensor Subscriptions
-  const accelSub = useRef(null);
-  const gyroSub = useRef(null);
-  const locationSub = useRef(null);
-  const loopTimer = useRef(null);
-  const tripStartTime = useRef(null);
+  const appStateRef = useRef(AppState.currentState);
 
-  // ── 1. Lifecycle & Sensor Listeners ────────────────────────────────────────
+  // ── 1. Lifecycle, Background Restore & AppState Sync ───────────────────────
+
+  useEffect(() => {
+    const unsubscribe = subscribeTelemetryState((snap) => {
+      setTripActive(!!snap.tripActive);
+      setBackgroundMode(snap.backgroundMode || 'standby');
+      setPermissionLabel(snap.permissionLabel || 'Standby');
+      setSpeed(snap.speed || 0);
+      setVerticalG(snap.verticalG ?? 1.0);
+      setGyroVal(snap.gyroVal ?? 0.0);
+      setAcousticDb(snap.acousticDb ?? 68);
+      setRoadScore(snap.roadScore ?? 100);
+      setHandlingAlert(!!snap.handlingAlert);
+      setPacketsStreamed(snap.packetsStreamed || 0);
+      setQueuedPackets(snap.queuedPackets || 0);
+      setTripDistanceKm(snap.tripDistanceKm || 0.0);
+      setHazardsCount(snap.hazardsCount || 0);
+      if (snap.lastGps) setLastGps(snap.lastGps);
+      if (snap.serverUrl) setServerUrl(snap.serverUrl);
+    });
+
+    restoreBackgroundTripIfActive();
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (appStateRef.current.match(/inactive|background/) && nextState === 'active') {
+        restoreBackgroundTripIfActive();
+        flushOfflineFrames();
+      }
+      appStateRef.current = nextState;
+    });
+
+    return () => {
+      unsubscribe();
+      appStateSub.remove();
+    };
+  }, []);
 
   useEffect(() => {
     fetchCouponsCatalog();
-    return () => {
-      stopSensors();
-      if (loopTimer.current) clearInterval(loopTimer.current);
-    };
   }, [serverUrl]);
 
   const fetchCouponsCatalog = async () => {
@@ -103,50 +140,7 @@ export default function App() {
     }
   };
 
-  const startSensors = async () => {
-    try {
-      // 1. Accelerometer
-      Accelerometer.setUpdateInterval(100);
-      accelSub.current = Accelerometer.addListener((data) => {
-        const z = Math.abs(data.z || 1.0);
-        setVerticalG(parseFloat(z.toFixed(2)));
-      });
-
-      // 2. Gyroscope (Slide 11 Phone-Handling Guard)
-      Gyroscope.setUpdateInterval(100);
-      gyroSub.current = Gyroscope.addListener((data) => {
-        const omega = Math.sqrt((data.x || 0)**2 + (data.y || 0)**2 + (data.z || 0)**2);
-        setGyroVal(parseFloat(omega.toFixed(2)));
-        // Hard Gate: ω ≥ 2.5 rad/s triggers Phone-Handling Guard
-        setHandlingAlert(omega >= 2.5);
-      });
-
-      // 3. Location / GPS
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status === 'granted') {
-        locationSub.current = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.High, timeInterval: 1000, distanceInterval: 5 },
-          (loc) => {
-            const spd = Math.max(0, Math.round((loc.coords.speed || 0) * 3.6));
-            setSpeed(spd);
-          }
-        );
-      }
-    } catch (err) {
-      console.log('Native sensor fallback (indoor simulation loop):', err.message);
-    }
-  };
-
-  const stopSensors = () => {
-    if (accelSub.current) accelSub.current.remove();
-    if (gyroSub.current) gyroSub.current.remove();
-    if (locationSub.current) locationSub.current.remove();
-    accelSub.current = null;
-    gyroSub.current = null;
-    locationSub.current = null;
-  };
-
-  // ── 2. Trip Lifecycle & Single-Digit Points ─────────────────────────────────
+  // ── 2. Trip Lifecycle & Background Service Controls ────────────────────────
 
   const toggleTrip = () => {
     if (!tripActive) {
@@ -156,69 +150,64 @@ export default function App() {
     }
   };
 
-  const startTrip = () => {
-    setTripActive(true);
-    tripStartTime.current = Date.now();
-    setPacketsStreamed(0);
-    setTripDistanceKm(0.0);
-    setHazardsCount(0);
-    setRoadScore(100);
-    startSensors();
-
-    let ticks = 0;
-    loopTimer.current = setInterval(() => {
-      ticks++;
-      setPacketsStreamed(p => p + 1);
-
-      // Indoor testing speed simulation if stationary
-      setSpeed(prev => (prev === 0 ? Math.round(38 + Math.sin(ticks * 0.1) * 6) : prev));
-      setTripDistanceKm(d => parseFloat((d + 0.012).toFixed(2)));
-
-      // Acoustic noise simulation
-      setAcousticDb(68 + Math.round(Math.random() * 4));
-    }, 1000);
-  };
-
-  const stopTrip = async () => {
-    setTripActive(false);
-    if (loopTimer.current) clearInterval(loopTimer.current);
-    stopSensors();
-
-    // Single-digit calculation: 1 pt per km + 2 pts per hazard (capped at 1 to 9 pts)
-    const earned = Math.min(9, Math.max(1, Math.round(tripDistanceKm * 1.0) + (hazardsCount * 2)));
-    setLastEarnedPoints(earned);
-
-    // Update state & server
-    const newBal = (user.points_balance || 0) + earned;
-    setUser(prev => ({
-      ...prev,
-      points_balance: newBal,
-      km_driven: parseFloat(((prev.km_driven || 0) + tripDistanceKm).toFixed(1)),
-      anomalies_reported: (prev.anomalies_reported || 0) + hazardsCount
-    }));
-
-    setTripReportModal(true);
-
-    try {
-      await fetch(`${serverUrl}/api/trip/end`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          trip_id: `EXP-${Date.now()}`,
-          user_id: user.user_id,
-          distance_km: tripDistanceKm,
-          anomaly_count: hazardsCount
-        })
-      });
-    } catch (e) {
-      // Local persistence fallback
+  const startTrip = async () => {
+    const snap = await startBackgroundTrip({
+      userId: user.user_id,
+      serverUrl,
+    });
+    if (snap.backgroundMode === 'foreground_fallback' && Platform.OS !== 'web') {
+      Alert.alert(
+        'Background Permission Recommended',
+        'Location permission is set to "While Using App". To keep collecting data when your screen is locked or while using other apps, allow location "All the time" in Settings.'
+      );
     }
   };
 
-  const handleFlagHazard = () => {
-    setHazardsCount(h => h + 1);
-    // Single-digit hazard reward: +2 pts
-    setUser(prev => ({ ...prev, points_balance: (prev.points_balance || 0) + 2 }));
+  const stopTrip = async () => {
+    const { snapshot, serverResponse } = await stopBackgroundTrip();
+
+    const dist = snapshot.tripDistanceKm || 0;
+    const hazards = snapshot.hazardsCount || 0;
+    const fallbackEarned = Math.min(9, Math.max(1, Math.round(dist * 1.0) + hazards * 2));
+    const earned = serverResponse?.points_earned !== undefined ? serverResponse.points_earned : fallbackEarned;
+    setLastEarnedPoints(earned);
+
+    const newBal =
+      serverResponse?.new_points_balance !== undefined && serverResponse?.new_points_balance !== null
+        ? serverResponse.new_points_balance
+        : (user.points_balance || 0) + earned;
+
+    setUser((prev) => ({
+      ...prev,
+      points_balance: newBal,
+      km_driven: parseFloat(((prev.km_driven || 0) + dist).toFixed(1)),
+      anomalies_reported: (prev.anomalies_reported || 0) + hazards,
+    }));
+
+    setTripReportModal(true);
+  };
+
+  const handleFlagHazard = async () => {
+    incrementManualHazard();
+    setUser((prev) => ({ ...prev, points_balance: (prev.points_balance || 0) + 2 }));
+
+    const coords = lastGps || { latitude: 12.9716, longitude: 77.5946 };
+    try {
+      await fetch(`${serverUrl}/api/anomalies/report`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          anomaly_type: 'pothole',
+          severity: 'high',
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          description: 'Driver flagged road hazard from mobile rig',
+        }),
+      });
+    } catch (e) {
+      // Offline fallback already increments local hazard & points
+    }
+
     Alert.alert('Hazard Flagged', '+2 NanoPoints awarded! Road surface anomaly submitted to Central Brain.');
   };
 
@@ -333,11 +322,43 @@ export default function App() {
               <View style={styles.statusDotRow}>
                 <View style={[styles.statusDot, tripActive ? styles.dotGreen : styles.dotAmber]} />
                 <Text style={styles.statusText}>
-                  {tripActive ? 'Active 10Hz Telemetry Stream' : 'Sensors Standby'}
+                  {tripActive
+                    ? backgroundMode === 'background_service'
+                      ? 'Background Telemetry Active'
+                      : 'Active 10Hz Telemetry Stream'
+                    : 'Sensors Standby'}
                 </Text>
               </View>
-              <Text style={styles.packetsBadge}>{packetsStreamed} pkts</Text>
+              <Text style={styles.packetsBadge}>
+                {packetsStreamed} pkts{queuedPackets > 0 ? ` (${queuedPackets} queued)` : ''}
+              </Text>
             </View>
+
+            {/* Background Service Status Card */}
+            {tripActive && (
+              <View
+                style={[
+                  styles.bgBanner,
+                  backgroundMode === 'background_service' ? styles.bgBannerActive : styles.bgBannerWarn,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.bgBannerTitle,
+                    backgroundMode === 'background_service' ? styles.bgTitleActive : styles.bgTitleWarn,
+                  ]}
+                >
+                  {backgroundMode === 'background_service'
+                    ? '🟢 BACKGROUND COLLECTION ENABLED'
+                    : '🟡 FOREGROUND-ONLY MODE'}
+                </Text>
+                <Text style={styles.bgBannerDesc}>
+                  {backgroundMode === 'background_service'
+                    ? 'You can minimize NanoNavs, open navigation/other apps, or lock your screen — GPS & IMU road data continues streaming uninterrupted.'
+                    : `Permission: ${permissionLabel}. Enable "Allow all the time" location access to keep collecting while using other apps.`}
+                </Text>
+              </View>
+            )}
 
             {/* Speedometer Ring */}
             <View style={styles.speedometerCard}>
@@ -517,13 +538,16 @@ export default function App() {
               <TextInput
                 style={styles.serverInput}
                 value={serverUrl}
-                onChangeText={setServerUrl}
+                onChangeText={(val) => {
+                  setServerUrl(val);
+                  setConfiguredServerUrl(val);
+                }}
                 placeholder="https://nanonavs.vercel.app or http://IP:8000"
                 placeholderTextColor="#71717a"
                 autoCapitalize="none"
               />
               <Text style={styles.serverHint}>
-                Connects Expo native telemetry stream to your live Vercel cloud or local PC server.
+                Connects Expo native telemetry stream (including background service packets) to your live Vercel cloud or local PC server.
               </Text>
             </View>
 
@@ -622,13 +646,24 @@ export default function App() {
             <Text style={styles.modalSub}>Secure your driver rig and redeem single-digit rewards</Text>
 
             {isSignup && (
-              <TextInput
-                style={styles.authInput}
-                placeholder="Full Name (e.g. Rahul Sharma)"
-                placeholderTextColor="#71717a"
-                value={authFullName}
-                onChangeText={setAuthFullName}
-              />
+              <>
+                <TextInput
+                  style={styles.authInput}
+                  placeholder="Full Name (e.g. Rahul Sharma)"
+                  placeholderTextColor="#71717a"
+                  value={authFullName}
+                  onChangeText={setAuthFullName}
+                />
+                <TextInput
+                  style={styles.authInput}
+                  placeholder="Email (e.g. driver@nanonavs.com)"
+                  placeholderTextColor="#71717a"
+                  value={authEmail}
+                  onChangeText={setAuthEmail}
+                  autoCapitalize="none"
+                  keyboardType="email-address"
+                />
+              </>
             )}
 
             <TextInput
@@ -651,18 +686,49 @@ export default function App() {
 
             <TouchableOpacity
               style={styles.authSubmitBtn}
-              onPress={() => {
-                setUser({
-                  user_id: `USR-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-                  username: authUsername || 'driver',
-                  full_name: authFullName || authUsername || 'Verified Driver',
-                  role: 'driver',
-                  points_balance: 5,
-                  km_driven: 0.0,
-                  anomalies_reported: 0
-                });
-                setAuthModalVisible(false);
-                Alert.alert('Welcome!', 'Signed in successfully. +5 Welcome Points active in wallet.');
+              onPress={async () => {
+                try {
+                  const endpoint = isSignup ? '/api/auth/signup' : '/api/auth/login';
+                  const body = isSignup
+                    ? {
+                        username: authUsername.trim() || 'driver',
+                        email: authEmail.trim() || `${authUsername.trim() || 'driver'}@nanonavs.com`,
+                        password: authPassword,
+                        full_name: authFullName.trim() || authUsername.trim() || 'Verified Driver',
+                        role: 'driver',
+                      }
+                    : {
+                        username_or_email: authUsername.trim(),
+                        password: authPassword,
+                      };
+                  const res = await fetch(`${serverUrl}${endpoint}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                  });
+                  const data = await res.json();
+                  if (res.ok && data.user) {
+                    setUser(data.user);
+                    if (data.token) setToken(data.token);
+                    setAuthModalVisible(false);
+                    Alert.alert('Welcome!', `Signed in as ${data.user.full_name || data.user.username}.`);
+                    return;
+                  }
+                  Alert.alert('Authentication Failed', data.detail || 'Check your credentials and try again.');
+                } catch (e) {
+                  // Offline fallback for local testing without server connectivity
+                  setUser({
+                    user_id: `USR-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+                    username: authUsername || 'driver',
+                    full_name: authFullName || authUsername || 'Verified Driver',
+                    role: 'driver',
+                    points_balance: 5,
+                    km_driven: 0.0,
+                    anomalies_reported: 0,
+                  });
+                  setAuthModalVisible(false);
+                  Alert.alert('Offline Mode', 'Signed in locally with +5 Welcome Points.');
+                }
               }}
             >
               <Text style={styles.authSubmitBtnText}>{isSignup ? 'Create Account (+5 pts)' : 'Sign In'}</Text>
@@ -872,6 +938,37 @@ const styles = StyleSheet.create({
   guardBannerText: {
     fontSize: 11,
     color: '#fbbf24',
+    lineHeight: 16,
+  },
+  bgBanner: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+  },
+  bgBannerActive: {
+    backgroundColor: 'rgba(16, 185, 129, 0.1)',
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+  },
+  bgBannerWarn: {
+    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+  },
+  bgBannerTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    marginBottom: 4,
+  },
+  bgTitleActive: {
+    color: '#34d399',
+  },
+  bgTitleWarn: {
+    color: '#fbbf24',
+  },
+  bgBannerDesc: {
+    fontSize: 11,
+    color: '#a1a1aa',
     lineHeight: 16,
   },
   cockpitActions: {

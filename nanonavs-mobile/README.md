@@ -42,6 +42,17 @@ To generate a standalone `.apk` file that anyone can download and install direct
 
 ---
 
+## 🛰️ Background Telemetry Collection (Screen-Off / Other Apps)
+
+The mobile rig uses `expo-task-manager` + `expo-location` Foreground Services (`backgroundTelemetry.js`) so drivers can **minimize the app, switch to Google Maps/calls, or lock their phone screen** without interrupting road telemetry:
+
+- **Android**: Runs a persistent Foreground Service notification (`NanoNavs Telemetry Active`) with `ACCESS_BACKGROUND_LOCATION` and `FOREGROUND_SERVICE_LOCATION`.
+- **iOS**: Uses `UIBackgroundModes: ["location", "fetch", "processing"]` and `AutomotiveNavigation` activity type (`showsBackgroundLocationIndicator: true`).
+- **Offline Queue**: If mobile data drops in tunnels or rural zones, frames buffer safely in `AsyncStorage` (up to 500 frames) and auto-flush when connectivity returns.
+- **Note on Standalone APK vs Expo Go**: Expo Go restricts some native background capabilities on iOS/Android. For full screen-off background collection in production, build a standalone APK/dev-build with `eas build -p android --profile preview` after running `npm install`.
+
+---
+
 ## ⚙️ Connecting to Your NanoNavs Server
 
 In the app, navigate to **Settings** (⚙️ bottom tab):

@@ -70,8 +70,10 @@ document.addEventListener('DOMContentLoaded', () => {
   initMobileOscilloscope();
   initWorker();
   initActionListeners();
+  initBackgroundLifecycle();
   registerServiceWorker();
   fetchUniversalHazards();
+  restoreActiveTripIfAny();
   
   if (window.lucide) window.lucide.createIcons();
 });
@@ -440,11 +442,14 @@ async function startTrip() {
   document.getElementById('btn-trip-icon').setAttribute('data-lucide', 'square');
   document.getElementById('btn-mobile-flag').disabled = false;
   document.getElementById('cockpit-mode-label').innerText = 'Active Telemetry Stream';
+  const bgBanner = document.getElementById('mobile-bg-keepalive-banner');
+  if (bgBanner) bgBanner.style.display = 'flex';
   if (window.lucide) window.lucide.createIcons();
 
   // Background keepalive & wake-lock
   acquireWakeLock();
   if (window.keepAliveEngine) window.keepAliveEngine.start();
+  persistMobileTripState();
 
   // Start hardware sensors
   startHardwareSensors();
@@ -544,12 +549,16 @@ async function stopTrip() {
   document.getElementById('btn-trip-icon').setAttribute('data-lucide', 'play');
   document.getElementById('btn-mobile-flag').disabled = true;
   document.getElementById('cockpit-mode-label').innerText = 'Trip Finished • Syncing';
+  const bgBanner = document.getElementById('mobile-bg-keepalive-banner');
+  if (bgBanner) bgBanner.style.display = 'none';
   if (window.lucide) window.lucide.createIcons();
 
   // Stop sensors & release locks
   stopHardwareSensors();
   releaseWakeLock();
   if (window.keepAliveEngine) window.keepAliveEngine.stop();
+  clearPersistedMobileTripState();
+  await flushMobileOfflineFrames();
 
   // Finalize trip on server
   const durationSec = (Date.now() - mobileState.startTime) / 1000;
@@ -846,15 +855,17 @@ async function streamPacketToServer(frame) {
     const res = await fetch('/api/trip/frame', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(frame)
+      body: JSON.stringify(frame),
+      keepalive: true
     });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     // HARD GATE: Only register anomalies if actively driving in vehicle (>= 15 km/h)
     if (data.detected && data.anomaly && mobileState.currentSpeed >= 15.0) {
       handleServerAnomaly(data.anomaly);
     }
   } catch (err) {
-    // Resilient to jitter
+    enqueueMobileOfflineFrame(frame);
   }
 }
 
@@ -952,6 +963,9 @@ function initMobileOscilloscope() {
 function updateOscilloscope(val) {
   mobileState.vibrationHistory.push(val);
   mobileState.vibrationHistory.shift();
+
+  // Skip costly canvas redraws while app is minimized / screen is off
+  if (document.hidden) return;
 
   const ctx = mobileState.oscCtx;
   const canvas = mobileState.oscCanvas;
@@ -1465,4 +1479,141 @@ function stopSimDrive() {
     clearInterval(mobileState.simTimer);
     mobileState.simTimer = null;
   }
+}
+
+// ── Background Lifecycle, Persistence & Offline Frame Queue ─────────────────
+
+const MOBILE_TRIP_STORAGE_KEY = 'nanonavs_mobile_active_trip';
+const MOBILE_FRAME_QUEUE_KEY = 'nanonavs_mobile_offline_frames';
+const MAX_MOBILE_QUEUED_FRAMES = 200;
+
+function persistMobileTripState() {
+  try {
+    if (!mobileState.tripActive) return;
+    localStorage.setItem(
+      MOBILE_TRIP_STORAGE_KEY,
+      JSON.stringify({
+        tripId: mobileState.tripId,
+        startTime: mobileState.startTime,
+        packetsStreamed: mobileState.packetsStreamed,
+        anomaliesDetected: mobileState.anomaliesDetected,
+        tripDistanceKm: mobileState.tripDistanceKm || 0,
+        roadQualityScore: mobileState.roadQualityScore,
+        lastGps: mobileState.lastGps,
+        savedAt: Date.now()
+      })
+    );
+  } catch (e) {}
+}
+
+function clearPersistedMobileTripState() {
+  try {
+    localStorage.removeItem(MOBILE_TRIP_STORAGE_KEY);
+  } catch (e) {}
+}
+
+function enqueueMobileOfflineFrame(frame) {
+  try {
+    const raw = localStorage.getItem(MOBILE_FRAME_QUEUE_KEY);
+    const queue = raw ? JSON.parse(raw) : [];
+    queue.push(frame);
+    if (queue.length > MAX_MOBILE_QUEUED_FRAMES) {
+      queue.splice(0, queue.length - MAX_MOBILE_QUEUED_FRAMES);
+    }
+    localStorage.setItem(MOBILE_FRAME_QUEUE_KEY, JSON.stringify(queue));
+  } catch (e) {}
+}
+
+async function flushMobileOfflineFrames() {
+  try {
+    const raw = localStorage.getItem(MOBILE_FRAME_QUEUE_KEY);
+    if (!raw) return;
+    const queue = JSON.parse(raw);
+    if (!Array.isArray(queue) || queue.length === 0) return;
+
+    const remaining = [];
+    for (let i = 0; i < queue.length; i++) {
+      try {
+        const res = await fetch('/api/trip/frame', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(queue[i]),
+          keepalive: true
+        });
+        if (!res.ok) {
+          remaining.push(...queue.slice(i));
+          break;
+        }
+      } catch (err) {
+        remaining.push(...queue.slice(i));
+        break;
+      }
+    }
+    localStorage.setItem(MOBILE_FRAME_QUEUE_KEY, JSON.stringify(remaining));
+  } catch (e) {}
+}
+
+function initBackgroundLifecycle() {
+  document.addEventListener('visibilitychange', () => {
+    if (!mobileState.tripActive) return;
+
+    if (document.hidden) {
+      persistMobileTripState();
+      if (window.keepAliveEngine) window.keepAliveEngine.resume();
+    } else {
+      acquireWakeLock();
+      if (window.keepAliveEngine) window.keepAliveEngine.resume();
+      flushMobileOfflineFrames();
+      document.getElementById('mobile-packets-label').innerText = `${mobileState.packetsStreamed} pkts streamed`;
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (mobileState.tripActive) {
+      persistMobileTripState();
+    }
+  });
+
+  window.addEventListener('online', () => {
+    flushMobileOfflineFrames();
+  });
+}
+
+function restoreActiveTripIfAny() {
+  try {
+    const raw = localStorage.getItem(MOBILE_TRIP_STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    // Resume only if saved within the last 4 hours
+    if (!saved || !saved.tripId || (Date.now() - (saved.savedAt || 0)) > 4 * 3600 * 1000) {
+      clearPersistedMobileTripState();
+      return;
+    }
+
+    mobileState.tripActive = true;
+    mobileState.tripId = saved.tripId;
+    mobileState.startTime = saved.startTime || Date.now();
+    mobileState.packetsStreamed = saved.packetsStreamed || 0;
+    mobileState.anomaliesDetected = saved.anomaliesDetected || 0;
+    mobileState.tripDistanceKm = saved.tripDistanceKm || 0;
+    mobileState.roadQualityScore = saved.roadQualityScore || 100;
+    if (saved.lastGps) mobileState.lastGps = saved.lastGps;
+
+    const btn = document.getElementById('btn-mobile-toggle-trip');
+    if (btn) btn.classList.add('active');
+    const txt = document.getElementById('btn-trip-text');
+    if (txt) txt.innerText = 'END TRIP';
+    const icon = document.getElementById('btn-trip-icon');
+    if (icon) icon.setAttribute('data-lucide', 'square');
+    const flagBtn = document.getElementById('btn-mobile-flag');
+    if (flagBtn) flagBtn.disabled = false;
+    const modeLbl = document.getElementById('cockpit-mode-label');
+    if (modeLbl) modeLbl.innerText = 'Resumed Background Telemetry Stream';
+    const bgBanner = document.getElementById('mobile-bg-keepalive-banner');
+    if (bgBanner) bgBanner.style.display = 'flex';
+    document.getElementById('mobile-packets-label').innerText = `${mobileState.packetsStreamed} pkts streamed`;
+
+    startHardwareSensors();
+    flushMobileOfflineFrames();
+  } catch (e) {}
 }

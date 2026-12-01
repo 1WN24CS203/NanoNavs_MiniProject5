@@ -257,12 +257,12 @@ def init_db():
         seed_baseline_coupons(cursor)
         conn.commit()
 
-    # Enforce realistic loyalty marketplace coupon pricing
-    cursor.execute("UPDATE coupons SET points_cost = 50 WHERE coupon_id = 'CUP-FUEL-100';")
-    cursor.execute("UPDATE coupons SET points_cost = 30 WHERE coupon_id = 'CUP-FASTAG-50';")
-    cursor.execute("UPDATE coupons SET points_cost = 20 WHERE coupon_id = 'CUP-COFFEE-50';")
-    cursor.execute("UPDATE coupons SET points_cost = 100 WHERE coupon_id = 'CUP-WASH-200';")
-    cursor.execute("UPDATE coupons SET points_cost = 15 WHERE coupon_id = 'CUP-TYRE-FREE';")
+    # Enforce realistic loyalty marketplace coupon pricing (all coupons >= 100 points)
+    cursor.execute("UPDATE coupons SET points_cost = 250 WHERE coupon_id = 'CUP-FUEL-100';")
+    cursor.execute("UPDATE coupons SET points_cost = 150 WHERE coupon_id = 'CUP-FASTAG-50';")
+    cursor.execute("UPDATE coupons SET points_cost = 120 WHERE coupon_id = 'CUP-COFFEE-50';")
+    cursor.execute("UPDATE coupons SET points_cost = 400 WHERE coupon_id = 'CUP-WASH-200';")
+    cursor.execute("UPDATE coupons SET points_cost = 100 WHERE coupon_id = 'CUP-TYRE-FREE';")
     cursor.execute("UPDATE users SET points_balance = 0 WHERE username = 'admin';")
     conn.commit()
 

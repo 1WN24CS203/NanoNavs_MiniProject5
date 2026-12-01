@@ -19,12 +19,19 @@
       "bundleIdentifier": "com.nanonavs.driver",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "NanoNavs needs your location to track road quality and flag hazards while driving.",
-        "NSMotionUsageDescription": "NanoNavs measures vehicle vibration to detect potholes and surface anomalies."
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "NanoNavs needs background location access to continuously collect road surface telemetry even when you switch apps or lock your screen.",
+        "NSLocationAlwaysUsageDescription": "NanoNavs collects road quality telemetry in the background while driving without requiring the app to stay open.",
+        "NSMotionUsageDescription": "NanoNavs measures vehicle vibration to detect potholes and surface anomalies.",
+        "UIBackgroundModes": [
+          "location",
+          "fetch",
+          "processing"
+        ]
       }
     },
     "android": {
       "package": "com.nanonavs.driver",
-      "versionCode": 1,
+      "versionCode": 2,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#09090b"
@@ -32,11 +39,25 @@
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
         "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "WAKE_LOCK",
+        "POST_NOTIFICATIONS",
         "HIGH_SAMPLING_RATE_SENSORS",
         "VIBRATE"
       ]
     },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow NanoNavs Driver to collect road quality and hazard data in the background while using other apps or with the screen off.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ]
+    ],
     "web": {
       "favicon": "./assets/icon.png"
     }

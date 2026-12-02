@@ -138,13 +138,64 @@ CANONICAL_COUPONS = [
 ]
 
 
+def _dedupe_mongo_accounts(coll, sessions_coll, coupons_coll=None):
+    """Deduplicates any legacy accounts sharing the same username/email, keeping the highest-activity profile."""
+    try:
+        docs = list(coll.find({}))
+        by_key: Dict[str, dict] = {}
+        for doc in docs:
+            uname = (doc.get("username") or "").strip().lower()
+            email = (doc.get("email") or "").strip().lower()
+            uid = doc.get("user_id")
+            match_key = uname or email or uid
+            if not match_key:
+                continue
+            existing = by_key.get(match_key)
+            if not existing:
+                by_key[match_key] = doc
+                continue
+            score_cur = (
+                int(doc.get("points_balance", 0) or 0),
+                float(doc.get("km_driven", 0.0) or 0.0),
+                int(doc.get("anomalies_reported", 0) or 0),
+                doc.get("created_at", ""),
+            )
+            score_prev = (
+                int(existing.get("points_balance", 0) or 0),
+                float(existing.get("km_driven", 0.0) or 0.0),
+                int(existing.get("anomalies_reported", 0) or 0),
+                existing.get("created_at", ""),
+            )
+            keep_doc, drop_doc = (doc, existing) if score_cur >= score_prev else (existing, doc)
+            by_key[match_key] = keep_doc
+            keep_uid = keep_doc.get("user_id")
+            drop_uid = drop_doc.get("user_id")
+            if keep_uid and drop_uid and keep_uid != drop_uid:
+                if sessions_coll is not None:
+                    sessions_coll.update_many({"user_id": drop_uid}, {"$set": {"user_id": keep_uid}})
+                if coupons_coll is not None:
+                    coupons_coll.update_many({"user_id": drop_uid}, {"$set": {"user_id": keep_uid}})
+            coll.delete_one({"_id": drop_doc["_id"]})
+    except Exception as dedupe_err:
+        print(f"[NanoNavs DB] MongoDB account dedupe notice: {dedupe_err}")
+
+
+def _safe_create_index(coll, keys, **kwargs):
+    try:
+        coll.create_index(keys, **kwargs)
+    except Exception as idx_err:
+        print(f"[NanoNavs DB] Index notice on {coll.name}: {idx_err}")
+
+
 def _ensure_mongo_seeded(mdb, user_db=None, emp_db=None):
     global _mongo_seeded
     if _mongo_seeded or mdb is None:
         return
     try:
-        user_db = user_db or _mongo_user_db or mdb.client[MONGODB_USER_DB_NAME]
-        emp_db = emp_db or _mongo_employee_db or mdb.client[MONGODB_EMPLOYEE_DB_NAME]
+        if user_db is None:
+            user_db = _mongo_user_db if _mongo_user_db is not None else mdb.client[MONGODB_USER_DB_NAME]
+        if emp_db is None:
+            emp_db = _mongo_employee_db if _mongo_employee_db is not None else mdb.client[MONGODB_EMPLOYEE_DB_NAME]
 
         # 1. One-time non-destructive migration from legacy single-DB collections
         try:
@@ -153,11 +204,17 @@ def _ensure_mongo_seeded(mdb, user_db=None, emp_db=None):
                 uid = clean.get("user_id")
                 if not uid:
                     continue
+                uname = (clean.get("username") or "").strip().lower()
+                email = (clean.get("email") or "").strip().lower()
+                if uname:
+                    clean["username"] = uname
+                if email:
+                    clean["email"] = email
                 if is_employee_role(clean.get("role")):
-                    if not emp_db.employees.find_one({"$or": [{"user_id": uid}, {"username": clean.get("username")}]}):
+                    if not emp_db.employees.find_one({"$or": [{"user_id": uid}, {"username": uname}, {"email": email}]}):
                         emp_db.employees.insert_one(dict(clean))
                 else:
-                    if not user_db.users.find_one({"$or": [{"user_id": uid}, {"username": clean.get("username")}]}):
+                    if not user_db.users.find_one({"$or": [{"user_id": uid}, {"username": uname}, {"email": email}]}):
                         user_db.users.insert_one(dict(clean))
 
             for legacy_uc in mdb.user_coupons.find({}):
@@ -178,6 +235,10 @@ def _ensure_mongo_seeded(mdb, user_db=None, emp_db=None):
                     user_db.sessions.insert_one(dict(clean_s))
         except Exception as mig_err:
             print(f"[NanoNavs DB] Legacy user/employee migration notice: {mig_err}")
+
+        # Clean up any legacy duplicate usernames/emails before creating unique indexes
+        _dedupe_mongo_accounts(user_db.users, user_db.sessions, user_db.user_coupons)
+        _dedupe_mongo_accounts(emp_db.employees, emp_db.sessions)
 
         # 2. Seed Server Employee database (nanonavs_employees)
         now_str = datetime.now().isoformat()
@@ -229,21 +290,21 @@ def _ensure_mongo_seeded(mdb, user_db=None, emp_db=None):
             )
 
         # 5. Indexes across telemetry, user, and employee databases on the same cluster
-        mdb.anomalies.create_index([("latitude", 1), ("longitude", 1)])
-        mdb.anomalies.create_index([("timestamp", -1)])
-        mdb.anomalies.create_index([("updated_at", -1)])
-        mdb.active_drivers.create_index([("user_id", 1)], unique=True)
+        _safe_create_index(mdb.anomalies, [("latitude", 1), ("longitude", 1)])
+        _safe_create_index(mdb.anomalies, [("timestamp", -1)])
+        _safe_create_index(mdb.anomalies, [("updated_at", -1)])
+        _safe_create_index(mdb.active_drivers, [("user_id", 1)], unique=True)
 
-        user_db.users.create_index([("username", 1)], unique=True)
-        user_db.users.create_index([("email", 1)], unique=True)
-        user_db.users.create_index([("user_id", 1)], unique=True)
-        user_db.sessions.create_index([("token", 1)], unique=True)
-        user_db.user_coupons.create_index([("user_id", 1), ("redeemed_at", -1)])
+        _safe_create_index(user_db.users, [("username", 1)], unique=True)
+        _safe_create_index(user_db.users, [("email", 1)], unique=True)
+        _safe_create_index(user_db.users, [("user_id", 1)], unique=True)
+        _safe_create_index(user_db.sessions, [("token", 1)], unique=True)
+        _safe_create_index(user_db.user_coupons, [("user_id", 1), ("redeemed_at", -1)])
 
-        emp_db.employees.create_index([("username", 1)], unique=True)
-        emp_db.employees.create_index([("email", 1)], unique=True)
-        emp_db.employees.create_index([("user_id", 1)], unique=True)
-        emp_db.sessions.create_index([("token", 1)], unique=True)
+        _safe_create_index(emp_db.employees, [("username", 1)], unique=True)
+        _safe_create_index(emp_db.employees, [("email", 1)], unique=True)
+        _safe_create_index(emp_db.employees, [("user_id", 1)], unique=True)
+        _safe_create_index(emp_db.sessions, [("token", 1)], unique=True)
 
         _mongo_seeded = True
     except Exception as e:
@@ -261,7 +322,7 @@ def get_mongo_db():
         _mongo_last_attempt = now
         try:
             import pymongo
-            client_kwargs = {"serverSelectionTimeoutMS": 4000}
+            client_kwargs = {"serverSelectionTimeoutMS": 8000}
             if "mongodb+srv://" in MONGODB_URI or "tls=true" in MONGODB_URI.lower() or "ssl=true" in MONGODB_URI.lower():
                 try:
                     import certifi

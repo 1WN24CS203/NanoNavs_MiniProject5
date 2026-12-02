@@ -913,6 +913,7 @@ function handleServerAnomaly(anomaly) {
   if (mobileState.currentSpeed < 15.0) return;
 
   mobileState.anomaliesDetected++;
+  mobileState.lastAutoFlagTime = Date.now();
   mobileState.detectedAnomaliesList.push(anomaly);
 
   // Calibrated ASTM D6433 logarithmic decay normalized by distance driven
@@ -937,8 +938,11 @@ function handleServerAnomaly(anomaly) {
   else if (mobileState.roadQualityScore >= 50) scoreEl.className = 'hw-value quality-fair';
   else scoreEl.className = 'hw-value quality-poor';
 
-  // Haptic & chime alert
+  // Haptic & chime alert + refresh live hazards
   if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
+  const aStatus = anomaly.status === 'verified' ? 'Employee Verified' : 'Auto-Flagged • Pending Employee Review';
+  showMobileToast(`${(anomaly.anomaly_type || 'hazard').replace('_', ' ').toUpperCase()} (${aStatus})`);
+  fetchUniversalHazards();
 }
 
 // ── Acoustic Microphone Measurement ──────────────────────────────────────────
@@ -1204,7 +1208,8 @@ function initActionListeners() {
         mobileState.user.points_balance += 2;
         updateUserUI();
       }
-      showMobileToast('Hazard logged! +2 NanoPoints calibrated.');
+      showMobileToast('Hazard auto-flagged! +2 NanoPoints • Pending employee verification.');
+      fetchUniversalHazards();
     } catch (e) {
       console.warn('Flag error:', e);
     }
@@ -1498,11 +1503,43 @@ function releaseWakeLock() {
 
 function initWorker() {
   try {
-    mobileState.sensorWorker = new Worker('/static/sensor-worker.js?v=5.0.0');
-    mobileState.sensorWorker.onmessage = (e) => {
+    mobileState.sensorWorker = new Worker('/static/sensor-worker.js?v=5.1.0');
+    mobileState.sensorWorker.onmessage = async (e) => {
       if (!e.data) return;
       if (e.data.type === 'ANOMALY_TRIGGER' || e.data.type === 'ANOMALY_DETECTED') {
-        handleServerAnomaly(e.data.payload);
+        const p = e.data.payload;
+        if (!p || mobileState.currentSpeed < 15.0) return;
+        const now = Date.now();
+        // Auto-flag immediately to server if server /api/trip/frame didn't already log one in last 2s
+        if (!mobileState.lastAutoFlagTime || (now - mobileState.lastAutoFlagTime) >= 2500) {
+          mobileState.lastAutoFlagTime = now;
+          try {
+            const headers = { 'Content-Type': 'application/json' };
+            if (mobileState.token && mobileState.token !== 'guest_token') {
+              headers['Authorization'] = `Bearer ${mobileState.token}`;
+            }
+            const res = await fetch('/api/anomalies/report', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                anomaly_type: p.anomaly_type || 'pothole',
+                severity: p.severity || 'moderate',
+                latitude: p.latitude || mobileState.lastGps.lat,
+                longitude: p.longitude || mobileState.lastGps.lon,
+                user_id: mobileState.user ? mobileState.user.user_id : 'guest_driver',
+                description: `Auto-flagged by sensor worker (${p.peak_vertical_g || 0}g)`
+              })
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (data.anomaly) {
+                handleServerAnomaly(data.anomaly);
+                return;
+              }
+            }
+          } catch (err) {}
+        }
+        handleServerAnomaly(p);
       } else if (e.data.type === 'HEARTBEAT_TICK') {
         if (!mobileState.tripActive) return;
         const now = Date.now();
@@ -1563,7 +1600,10 @@ async function fetchUniversalHazards() {
         fillOpacity: 0.8,
         weight: 1.5
       });
-      marker.bindPopup(`<strong>${a.anomaly_type.toUpperCase()}</strong><br>Impact: ${a.peak_vertical_g.toFixed(2)}g<br>Speed: ${Math.round(a.vehicle_speed_kmh || 0)} km/h<br>Verified: ${a.verified_count} vehicles`);
+      const stateBadge = a.status === 'verified'
+        ? `<span style="color:#10b981;font-weight:700;">VERIFIED (${a.verified_by || 'Employee'})</span>`
+        : `<span style="color:#f59e0b;font-weight:700;">AUTO-FLAGGED (Pending Employee Review)</span>`;
+      marker.bindPopup(`<strong>${a.anomaly_type.toUpperCase()}</strong><br>${stateBadge}<br>Impact: ${(a.peak_vertical_g || 0).toFixed(2)}g<br>Speed: ${Math.round(a.vehicle_speed_kmh || 0)} km/h<br>Passes: ${a.verified_count || 1}`);
       marker.addTo(mobileState.anomalyMarkersGroup);
     });
   } catch (e) {
@@ -1581,7 +1621,7 @@ function registerServiceWorker() {
       refreshing = true;
       window.location.reload();
     });
-    navigator.serviceWorker.register('/sw.js?v=5.0.0')
+    navigator.serviceWorker.register('/sw.js?v=5.1.0')
       .then((reg) => {
         reg.update();
         reg.addEventListener('updatefound', () => {
@@ -1589,7 +1629,7 @@ function registerServiceWorker() {
           if (newWorker) {
             newWorker.addEventListener('statechange', () => {
               if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                showMobileToast('New update v5.0 detected, applying...');
+                showMobileToast('New update v5.1 detected, applying...');
                 setTimeout(() => window.location.reload(true), 1000);
               }
             });

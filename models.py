@@ -210,7 +210,7 @@ class DetectedAnomaly:
     description: str = ""
     address: str = ""
     verified_count: int = 1
-    status: str = "confirmed"  # candidate, provisional, confirmed, resolved
+    status: str = "auto_flagged"  # auto_flagged (initial), verified (server employee), resolved
 
     def to_dict(self) -> dict:
         return {

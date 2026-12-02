@@ -27,6 +27,7 @@ const consoleState = {
   anomalies: [],
   filteredAnomalies: [],
   activeFilter: 'all',
+  activeStatusFilter: 'all',
   searchQuery: '',
   drivers: [],
   complaints: [],
@@ -655,10 +656,22 @@ async function fetchUniversalDefects() {
 function filterAndRenderDefects() {
   const q = consoleState.searchQuery.toLowerCase();
   const f = consoleState.activeFilter;
+  const sf = consoleState.activeStatusFilter || 'all';
+
+  let pendingCount = 0;
+  consoleState.anomalies.forEach((a) => {
+    if (a.status !== 'resolved' && !consoleState.resolvedIds.has(a.anomaly_id) && a.status !== 'verified') {
+      pendingCount++;
+    }
+  });
+  const autoFlagCntEl = document.getElementById('auto-flagged-count');
+  if (autoFlagCntEl) autoFlagCntEl.innerText = pendingCount;
 
   consoleState.filteredAnomalies = consoleState.anomalies.filter((a) => {
     if (a.status === 'resolved' || consoleState.resolvedIds.has(a.anomaly_id)) return false;
     if (f !== 'all' && a.anomaly_type !== f) return false;
+    if (sf === 'auto_flagged' && a.status === 'verified') return false;
+    if (sf === 'verified' && a.status !== 'verified') return false;
     if (q) {
       const matchId = (a.anomaly_id || '').toLowerCase().includes(q);
       const matchAddr = (a.address || '').toLowerCase().includes(q);
@@ -696,12 +709,20 @@ function renderDockDefectList() {
     const avgSpeed = Math.round(a.vehicle_speed_kmh || 40);
     const address = a.address || `${a.latitude.toFixed(5)}, ${a.longitude.toFixed(5)}`;
     const coordStr = `${a.latitude.toFixed(5)}° N, ${a.longitude.toFixed(5)}° E`;
+    const isVerified = a.status === 'verified';
+    const statusBadge = isVerified
+      ? `<span class="verify-state-badge verified">VERIFIED</span>`
+      : `<span class="verify-state-badge auto-flagged">AUTO-FLAGGED</span>`;
+    const quickVerifyBtn = isVerified
+      ? ''
+      : `<button class="btn-inline-verify" onclick="event.stopPropagation(); verifyDefectFromEmployee('${a.anomaly_id}')">Verify</button>`;
 
     return `
       <div class="dock-defect-item ${consoleState.selectedAnomalyId === a.anomaly_id ? 'selected' : ''}" onclick="selectDefectFromDock('${a.anomaly_id}')">
         <div class="dock-defect-top">
           <span class="severity-badge ${sev}">${sev.toUpperCase()}</span>
           <span class="dock-defect-type">${typeLabel}</span>
+          ${statusBadge}
           <span class="dock-passes-badge">${passes} PASSES</span>
         </div>
         
@@ -712,6 +733,7 @@ function renderDockDefectList() {
           <span>Impact: <strong>${avgG}g</strong></span>
           <span>Speed: <strong>${avgSpeed} km/h</strong></span>
           <span style="color:var(--accent-cyan); font-weight:600;">Conf: ${conf}%</span>
+          ${quickVerifyBtn}
         </div>
       </div>
     `;
@@ -828,6 +850,22 @@ function openAnomalySheet(anomaly) {
   document.getElementById('sheet-type-text').innerText = `${anomaly.anomaly_type.replace('_', ' ').toUpperCase()} DEFECT`;
   document.getElementById('sheet-address').innerText = anomaly.address || `${anomaly.latitude.toFixed(5)}° N, ${anomaly.longitude.toFixed(5)}° E`;
   
+  const verifyStatusEl = document.getElementById('sheet-verify-status');
+  const markVerifiedBtn = document.getElementById('btn-mark-verified');
+  const isVerified = anomaly.status === 'verified';
+  if (verifyStatusEl) {
+    verifyStatusEl.className = `verify-state-badge ${isVerified ? 'verified' : 'auto-flagged'}`;
+    verifyStatusEl.innerText = isVerified
+      ? `VERIFIED BY ${(anomaly.verified_by || 'SERVER EMPLOYEE').toUpperCase()}`
+      : 'AUTO-FLAGGED • PENDING EMPLOYEE VERIFICATION';
+  }
+  if (markVerifiedBtn) {
+    markVerifiedBtn.disabled = isVerified;
+    markVerifiedBtn.innerHTML = isVerified
+      ? '<i data-lucide="shield-check" style="width: 14px; height: 14px; color: var(--status-emerald);"></i> Employee Verified'
+      : '<i data-lucide="check" style="width: 14px; height: 14px; color: var(--status-emerald);"></i> Verify Hazard (Employee)';
+  }
+
   // Statistical running averages & Slide 13 metrics
   document.getElementById('sheet-peak-g').innerText = `${(anomaly.peak_vertical_g || 1.6).toFixed(2)} g (Avg)`;
   document.getElementById('sheet-speed').innerText = `${Math.round(anomaly.vehicle_speed_kmh || 40)} km/h (Avg)`;
@@ -1058,6 +1096,15 @@ function initDockControls() {
     });
   });
 
+  document.querySelectorAll('.status-pill-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.status-pill-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      consoleState.activeStatusFilter = btn.getAttribute('data-status-filter') || 'all';
+      filterAndRenderDefects();
+    });
+  });
+
   // Dock Collapse / Expand (Minimize Panel)
   const dock = document.getElementById('platform-data-dock');
   const toggleDockBtn = document.getElementById('btn-toggle-dock');
@@ -1138,18 +1185,41 @@ function initDockControls() {
     });
   }
 
-  // Mark Verified
+  // Mark Verified (Server Employee Action)
+  window.verifyDefectFromEmployee = async function(anomId) {
+    if (!anomId) return;
+    try {
+      const headers = {};
+      if (consoleState.token) headers['Authorization'] = `Bearer ${consoleState.token}`;
+      const res = await fetch(`/api/anomalies/${anomId}/verify`, {
+        method: 'POST',
+        headers
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.detail || 'Employee verification failed.');
+        return;
+      }
+      const updated = await res.json();
+      const idx = consoleState.anomalies.findIndex((a) => a.anomaly_id === anomId);
+      if (idx >= 0) consoleState.anomalies[idx] = { ...consoleState.anomalies[idx], ...updated };
+      filterAndRenderDefects();
+      const sheetEl = document.getElementById('anomaly-sheet');
+      if (sheetEl && sheetEl.classList.contains('open') && sheetEl.currentAnomalyId === anomId && idx >= 0) {
+        openAnomalySheet(consoleState.anomalies[idx]);
+      }
+      showToast(`Verified by ${updated.verified_by || 'Server Employee'}.`);
+    } catch (e) {
+      showToast('Failed to verify hazard.');
+    }
+  };
+
   const markVerifiedBtn = document.getElementById('btn-mark-verified');
   if (markVerifiedBtn) {
     markVerifiedBtn.addEventListener('click', async () => {
       const sheetEl = document.getElementById('anomaly-sheet');
       const anomId = sheetEl ? sheetEl.currentAnomalyId : null;
-      if (!anomId) return;
-      try {
-        await fetch(`/api/anomalies/${anomId}/verify`, { method: 'POST' });
-        showToast('Anomaly marked verified.');
-        fetchUniversalDefects();
-      } catch (e) {}
+      await window.verifyDefectFromEmployee(anomId);
     });
   }
 
@@ -1369,21 +1439,34 @@ function handleLiveEvent(msg) {
     }
     filterAndRenderDefects();
     syncDefectsOnMap([anom], true);
+    const sheetEl = document.getElementById('anomaly-sheet');
+    if (sheetEl && sheetEl.classList.contains('open') && sheetEl.currentAnomalyId === anom.anomaly_id) {
+      openAnomalySheet(anom);
+    }
     fetchPlatformStats();
     fetchActionTickets();
-    showToast(`🚨 New Road Hazard: ${anom.severity.toUpperCase()} ${anom.anomaly_type.replace('_', ' ')} (${anom.address || 'Road'})`);
+    const alertVerb = msg.action === 'updated'
+      ? `🔄 Updated Auto-Flagged Hazard (${anom.verified_count || 1} passes)`
+      : '🚨 Auto-Flagged New Hazard';
+    showToast(`${alertVerb}: ${anom.severity.toUpperCase()} ${anom.anomaly_type.replace('_', ' ')} (${anom.address || 'Road'})`);
     playNotificationChime(anom.severity);
   } else if (msg.type === 'ANOMALY_VERIFIED') {
     if (consoleState.resolvedIds.has(msg.anomaly_id)) return;
-    const evKey = `VERIFIED:${msg.anomaly_id}:${msg.verified_count || 1}`;
+    const evKey = `VERIFIED:${msg.anomaly_id}:${msg.verified_count || 1}:${msg.verified_by || ''}`;
     if (!markEventSeen(evKey)) return;
     const anom = consoleState.anomalies.find((a) => a.anomaly_id === msg.anomaly_id);
     if (anom) {
       anom.verified_count = msg.verified_count || (anom.verified_count + 1);
-      anom.status = 'verified';
+      anom.status = msg.status || 'verified';
+      if (msg.verified_by) anom.verified_by = msg.verified_by;
+      if (msg.verified_at) anom.verified_at = msg.verified_at;
       filterAndRenderDefects();
       syncDefectsOnMap([anom], true);
-      showToast(`✅ Hazard Verified: ${msg.anomaly_id} (${anom.verified_count} passes)`);
+      const sheetEl = document.getElementById('anomaly-sheet');
+      if (sheetEl && sheetEl.classList.contains('open') && sheetEl.currentAnomalyId === anom.anomaly_id) {
+        openAnomalySheet(anom);
+      }
+      showToast(`✅ Employee Verified: ${msg.anomaly_id} by ${anom.verified_by || 'Server Employee'}`);
     } else {
       fetchUniversalDefects();
     }

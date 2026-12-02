@@ -238,22 +238,25 @@ export default function App() {
 
     const coords = lastGps || { latitude: 12.9716, longitude: 77.5946 };
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token && token !== 'guest_token') headers['Authorization'] = `Bearer ${token}`;
       await fetch(`${serverUrl}/api/anomalies/report`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           anomaly_type: 'pothole',
           severity: 'high',
           latitude: coords.latitude,
           longitude: coords.longitude,
-          description: 'Driver flagged road hazard from mobile rig',
+          user_id: user?.user_id || 'guest_driver',
+          description: 'Driver auto-flagged road hazard from mobile rig',
         }),
       });
     } catch (e) {
       // Offline fallback already increments local hazard & points
     }
 
-    Alert.alert('Hazard Flagged', '+2 NanoPoints awarded! Road surface anomaly submitted to Central Brain.');
+    Alert.alert('Hazard Auto-Flagged', '+2 NanoPoints awarded! Submitted for Server Employee verification.');
   };
 
   // ── 3. Rewards & Coupon Redemption (Single-Digit) ──────────────────────────

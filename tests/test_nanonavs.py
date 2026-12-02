@@ -604,6 +604,7 @@ class TestUniversalDatabase:
         )
         rec, is_new = database.insert_or_update_anomaly(anomaly)
         assert "anomaly_id" in rec
+        assert rec["status"] == "auto_flagged"
 
         anomaly2 = DetectedAnomaly(
             anomaly_type=AnomalyType.POTHOLE,
@@ -616,7 +617,13 @@ class TestUniversalDatabase:
         rec2, is_new2 = database.insert_or_update_anomaly(anomaly2)
         assert is_new2 is False
         assert rec2["verified_count"] >= 2
-        assert rec2["status"] == "verified"
+        # Multi-pass updates telemetry/counts while remaining auto_flagged until verified by a server employee
+        assert rec2["status"] == "auto_flagged"
+
+        verified = database.verify_anomaly(rec2["anomaly_id"], verified_by="Ops Inspector")
+        assert verified is not None
+        assert verified["status"] == "verified"
+        assert verified["verified_by"] == "Ops Inspector"
 
     def test_trip_save_and_stats(self):
         import database
@@ -822,6 +829,38 @@ class TestAuthenticationAndSecurity:
         emp_me = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {emp_tok}"})
         assert emp_me.status_code == 200
         assert emp_me.json()["user"]["username"] == emp_user
+
+        # 7. Auto-flag hazard -> updates on pass -> requires server employee verification
+        flag_resp = self.client.post(
+            "/api/anomalies/report",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "anomaly_type": "pothole",
+                "severity": "high",
+                "latitude": 12.97111,
+                "longitude": 77.59111,
+                "description": "Auto-flag workflow test"
+            }
+        )
+        assert flag_resp.status_code == 200
+        flag_anom = flag_resp.json()["anomaly"]
+        assert flag_anom["status"] == "auto_flagged"
+
+        # Driver / unauthenticated callers cannot employee-verify
+        assert self.client.post(f"/api/anomalies/{flag_anom['anomaly_id']}/verify").status_code == 401
+        assert self.client.post(
+            f"/api/anomalies/{flag_anom['anomaly_id']}/verify",
+            headers={"Authorization": f"Bearer {token}"}
+        ).status_code == 403
+
+        # Server employee verifies the auto-flagged hazard
+        emp_ver = self.client.post(
+            f"/api/anomalies/{flag_anom['anomaly_id']}/verify",
+            headers={"Authorization": f"Bearer {emp_tok}"}
+        )
+        assert emp_ver.status_code == 200
+        assert emp_ver.json()["status"] == "verified"
+        assert emp_ver.json()["verified_by"] == "Ops Console Employee"
 
 
 class TestRewardsAndCouponsMarketplace:

@@ -521,7 +521,9 @@ def init_db():
         address TEXT,
         city TEXT,
         verified_count INTEGER DEFAULT 1,
-        status TEXT DEFAULT 'confirmed',
+        status TEXT DEFAULT 'auto_flagged',
+        verified_by TEXT,
+        verified_at REAL,
         trip_id TEXT,
         created_at TEXT NOT NULL
     );
@@ -581,6 +583,8 @@ def init_db():
 
     # Safe migrations for pre-existing local SQLite databases
     _safe_add_column(cursor, "anomalies", "updated_at", "REAL DEFAULT 0")
+    _safe_add_column(cursor, "anomalies", "verified_by", "TEXT")
+    _safe_add_column(cursor, "anomalies", "verified_at", "REAL")
     _safe_add_column(cursor, "users", "last_latitude", "REAL")
     _safe_add_column(cursor, "users", "last_longitude", "REAL")
     _safe_add_column(cursor, "users", "last_seen_at", "REAL")
@@ -853,6 +857,7 @@ def insert_or_update_anomaly(
                     avg_lon = round(((row["longitude"] * prev_n) + lon) / new_count, 6)
                     new_conf = min(0.99, round(0.60 + 0.12 * min(new_count, 3), 2))
 
+                    new_status = "verified" if row.get("status") == "verified" else "auto_flagged"
                     updates = {
                         "verified_count": new_count,
                         "confidence": new_conf,
@@ -861,13 +866,14 @@ def insert_or_update_anomaly(
                         "peak_acoustic_db": avg_acoustic,
                         "latitude": avg_lat,
                         "longitude": avg_lon,
-                        "status": "verified",
+                        "status": new_status,
                         "updated_at": now_ts,
                     }
                     mdb.anomalies.update_one({"anomaly_id": row["anomaly_id"]}, {"$set": updates})
                     row.update(updates)
                     return row, False
 
+            initial_status = anomaly.status if anomaly.status in ("verified", "resolved") else "auto_flagged"
             doc = {
                 "anomaly_id": anomaly.anomaly_id,
                 "anomaly_type": anomaly.anomaly_type.value,
@@ -885,7 +891,9 @@ def insert_or_update_anomaly(
                 "address": address or anomaly.address or "Road surface",
                 "city": city or "Bengaluru",
                 "verified_count": anomaly.verified_count or 1,
-                "status": anomaly.status or "confirmed",
+                "status": initial_status,
+                "verified_by": None,
+                "verified_at": None,
                 "trip_id": trip_id,
                 "created_at": datetime.now().isoformat(),
             }
@@ -931,7 +939,7 @@ def insert_or_update_anomaly(
             avg_lat = round(((row["latitude"] * prev_n) + lat) / new_count, 6)
             avg_lon = round(((row["longitude"] * prev_n) + lon) / new_count, 6)
 
-            new_status = "verified"
+            new_status = "verified" if row["status"] == "verified" else "auto_flagged"
             new_conf = min(0.99, round(0.60 + 0.12 * min(new_count, 3), 2))
 
             cursor.execute(
@@ -960,6 +968,7 @@ def insert_or_update_anomaly(
 
     now_str = datetime.now().isoformat()
     ev_ts = anomaly.timestamp or now_ts
+    initial_status = anomaly.status if anomaly.status in ("verified", "resolved") else "auto_flagged"
     cursor.execute(
         """
         INSERT INTO anomalies (
@@ -967,8 +976,8 @@ def insert_or_update_anomaly(
             latitude, longitude, altitude_m, peak_vertical_g,
             peak_acoustic_db, vehicle_speed_kmh, timestamp, updated_at,
             description, address, city, verified_count, status,
-            trip_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            verified_by, verified_at, trip_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             anomaly.anomaly_id,
@@ -987,7 +996,9 @@ def insert_or_update_anomaly(
             address or anomaly.address or "Road surface",
             city or "Bengaluru",
             anomaly.verified_count or 1,
-            anomaly.status or "confirmed",
+            initial_status,
+            None,
+            None,
             trip_id,
             now_str,
         ),
@@ -1000,15 +1011,24 @@ def insert_or_update_anomaly(
     return new_record, True
 
 
-def verify_anomaly(anomaly_id: str) -> Optional[dict]:
-    """Manually or sensor upvote an anomaly as verified by another user."""
+def verify_anomaly(anomaly_id: str, verified_by: Optional[str] = None) -> Optional[dict]:
+    """Marks an auto-flagged anomaly as verified by a server employee."""
     now_ts = time.time()
+    verifier = (verified_by or "").strip() or "Server Employee"
     mdb = get_mongo_db()
     if mdb is not None:
         try:
             doc = mdb.anomalies.find_one_and_update(
                 {"anomaly_id": anomaly_id},
-                {"$inc": {"verified_count": 1}, "$set": {"status": "verified", "updated_at": now_ts}},
+                {
+                    "$inc": {"verified_count": 1},
+                    "$set": {
+                        "status": "verified",
+                        "verified_by": verifier,
+                        "verified_at": now_ts,
+                        "updated_at": now_ts,
+                    },
+                },
                 projection={"_id": 0},
                 return_document=True,
             )
@@ -1020,8 +1040,16 @@ def verify_anomaly(anomaly_id: str) -> Optional[dict]:
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "UPDATE anomalies SET verified_count = verified_count + 1, status = 'verified', updated_at = ? WHERE anomaly_id = ?",
-        (now_ts, anomaly_id),
+        """
+        UPDATE anomalies
+        SET verified_count = verified_count + 1,
+            status = 'verified',
+            verified_by = ?,
+            verified_at = ?,
+            updated_at = ?
+        WHERE anomaly_id = ?
+        """,
+        (verifier, now_ts, now_ts, anomaly_id),
     )
     conn.commit()
     cursor.execute("SELECT * FROM anomalies WHERE anomaly_id = ?", (anomaly_id,))

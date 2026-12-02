@@ -552,7 +552,7 @@ async def report_manual_anomaly(req: ManualReportRequest, request: Request):
         timestamp=time.time(),
         description=req.description,
         address=req.address or f"Coordinates ({req.latitude:.5f}, {req.longitude:.5f})",
-        status="confirmed",
+        status="auto_flagged",
     )
 
     record, is_new = database.insert_or_update_anomaly(
@@ -574,7 +574,7 @@ async def report_manual_anomaly(req: ManualReportRequest, request: Request):
     # Broadcast to all universal map users immediately
     await manager.broadcast({
         "type": "ANOMALY_ALERT",
-        "action": "new" if is_new else "verified",
+        "action": "auto_flagged" if is_new else "updated",
         "anomaly": record,
     })
 
@@ -588,14 +588,24 @@ async def report_manual_anomaly(req: ManualReportRequest, request: Request):
 
 
 @app.post("/api/anomalies/{anomaly_id}/verify")
-async def verify_anomaly_endpoint(anomaly_id: str):
-    """Crowd-verify an existing anomaly."""
-    res = database.verify_anomaly(anomaly_id)
+async def verify_anomaly_endpoint(anomaly_id: str, request: Request):
+    """Server employee verification of an auto-flagged road anomaly."""
+    emp_user = extract_current_user(request)
+    if not emp_user:
+        raise HTTPException(status_code=401, detail="Server employee authentication required to verify hazards")
+    if not database.is_employee_role(emp_user.get("role")):
+        raise HTTPException(status_code=403, detail="Only server employees can verify auto-flagged hazards")
+
+    verifier = emp_user.get("full_name") or emp_user.get("username") or "Server Employee"
+    res = database.verify_anomaly(anomaly_id, verified_by=verifier)
     if not res:
         raise HTTPException(status_code=404, detail="Anomaly not found")
     await manager.broadcast({
         "type": "ANOMALY_VERIFIED",
         "anomaly_id": anomaly_id,
+        "status": res.get("status", "verified"),
+        "verified_by": res.get("verified_by", verifier),
+        "verified_at": res.get("verified_at"),
         "verified_count": res["verified_count"],
     })
     return res
@@ -1072,7 +1082,7 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
         # Broadcast live anomaly alert to universal map
         await manager.broadcast({
             "type": "ANOMALY_ALERT",
-            "action": "new" if is_new else "verified",
+            "action": "auto_flagged" if is_new else "updated",
             "trip_id": trip_id,
             "anomaly": record,
         })

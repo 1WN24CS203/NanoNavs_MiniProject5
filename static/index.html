@@ -16,7 +16,7 @@
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
-  <link rel="stylesheet" href="/static/style.css?v=5.0.0">
+  <link rel="stylesheet" href="/static/style.css?v=5.1.0">
   
   <!-- Lucide Vector Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
@@ -225,6 +225,15 @@
             <button class="filter-pill" data-filter="surface_depression">Depressions</button>
           </div>
 
+          <!-- Verification Workflow Filter -->
+          <div class="status-filter-row">
+            <button class="status-pill-btn active" data-status-filter="all">All Active</button>
+            <button class="status-pill-btn" data-status-filter="auto_flagged">
+              Auto-Flagged (<span id="auto-flagged-count">0</span>)
+            </button>
+            <button class="status-pill-btn" data-status-filter="verified">Verified</button>
+          </div>
+
           <!-- Scrollable Defect List -->
           <div id="dock-defect-list" class="defect-scroll-list">
             <div class="loading-state">Loading crowdsourced road hazards...</div>
@@ -300,6 +309,7 @@
             <div>
               <span id="sheet-type-text" class="sheet-title">POTHOLE DEFECT</span>
               <span id="sheet-address" class="sheet-subtitle">12.97160, 77.59460</span>
+              <span id="sheet-verify-status" class="verify-state-badge auto-flagged" style="margin-top: 4px; display: inline-block;">AUTO-FLAGGED • NEEDS VERIFY</span>
             </div>
           </div>
           <button id="close-sheet-btn" class="btn-ghost-icon">
@@ -344,7 +354,7 @@
           </button>
           <button id="btn-mark-verified" class="btn-ghost-action">
             <i data-lucide="check" style="width: 14px; height: 14px; color: var(--status-emerald);"></i>
-            Mark Verified
+            Verify Hazard (Employee)
           </button>
           <button id="btn-mark-resolved" class="btn-ghost-action">
             <i data-lucide="check-check" style="width: 14px; height: 14px; color: var(--accent-cyan);"></i>
@@ -389,6 +399,6 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/static/app.js?v=5.0.0"></script>
+  <script src="/static/app.js?v=5.1.0"></script>
 </body>
 </html>

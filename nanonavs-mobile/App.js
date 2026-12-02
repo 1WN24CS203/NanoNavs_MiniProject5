@@ -76,11 +76,11 @@ export default function App() {
   // Rewards & Coupons
   const [activeRewardsTab, setActiveRewardsTab] = useState('store'); // 'store' | 'vouchers'
   const [coupons, setCoupons] = useState([
-    { coupon_id: 'CUP-COFFEE-50', title: '50% Off Highway Brew', brand: 'Third Wave Coffee', points_cost: 2, discount_val: '50% OFF', description: 'Valid on any cold brew or espresso beverage.' },
-    { coupon_id: 'CUP-FASTAG-50', title: '₹50 FASTag Toll Credit', brand: 'NHAI FASTag', points_cost: 3, discount_val: '₹50 FREE', description: 'Instant RFID toll credit for highway corridors.' },
-    { coupon_id: 'CUP-TYRE-FREE', title: 'Free Tyre Alignment Check', brand: 'Apollo Tyres', points_cost: 3, discount_val: 'FREE SERVICE', description: '4-wheel laser alignment and nitrogen inflation.' },
-    { coupon_id: 'CUP-FUEL-100', title: '₹100 Fuel Cashback Voucher', brand: 'HPCL / Indian Oil', points_cost: 5, discount_val: '₹100 OFF', description: 'Valid on petrol or diesel refills of ₹500+.' },
-    { coupon_id: 'CUP-WASH-200', title: '₹200 Off Express Vehicle Spa', brand: 'SpeedWash Hub', points_cost: 7, discount_val: '₹200 OFF', description: 'High-pressure foam wash and underbody rinse.' }
+    { coupon_id: 'CUP-TYRE-FREE', title: 'Free Tyre Alignment Check', brand: 'Apollo Tyres', points_cost: 200, discount_val: 'FREE SERVICE', description: '4-wheel laser alignment and nitrogen inflation.' },
+    { coupon_id: 'CUP-COFFEE-50', title: '50% Off Highway Brew', brand: 'Third Wave Coffee', points_cost: 240, discount_val: '50% OFF', description: 'Valid on any cold brew or espresso beverage.' },
+    { coupon_id: 'CUP-FASTAG-50', title: '₹50 FASTag Toll Credit', brand: 'NHAI FASTag', points_cost: 300, discount_val: '₹50 FREE', description: 'Instant RFID toll credit for highway corridors.' },
+    { coupon_id: 'CUP-FUEL-100', title: '₹100 Fuel Cashback Voucher', brand: 'HPCL / Indian Oil', points_cost: 500, discount_val: '₹100 OFF', description: 'Valid on petrol or diesel refills of ₹500+.' },
+    { coupon_id: 'CUP-WASH-200', title: '₹200 Off Express Vehicle Spa', brand: 'SpeedWash Hub', points_cost: 800, discount_val: '₹200 OFF', description: 'High-pressure foam wash and underbody rinse.' }
   ]);
   const [myVouchers, setMyVouchers] = useState([]);
 
@@ -167,7 +167,9 @@ export default function App() {
 
   const fetchCouponsCatalog = async () => {
     try {
-      const res = await fetch(`${serverUrl}/api/rewards/coupons`);
+      const res = await fetch(`${serverUrl}/api/rewards/coupons?_t=${Date.now()}`, {
+        cache: 'no-store',
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.coupons && data.coupons.length > 0) {
@@ -332,7 +334,7 @@ export default function App() {
           </View>
           <View>
             <Text style={styles.brandTitle}>NanoNavs</Text>
-            <Text style={styles.brandSub}>EXPO DRIVER RIG v2.0</Text>
+            <Text style={styles.brandSub}>EXPO DRIVER RIG v3.0</Text>
           </View>
         </View>
 
@@ -736,6 +738,12 @@ export default function App() {
               </TouchableOpacity>
             </View>
 
+            {isSignup && (
+              <Text style={styles.passwordRulesText}>
+                Password rules: min 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char (!@#$%), no spaces.
+              </Text>
+            )}
+
             <TouchableOpacity
               style={styles.authSubmitBtn}
               onPress={async () => {
@@ -743,6 +751,23 @@ export default function App() {
                 if (!cleanId || !authPassword) {
                   Alert.alert('Missing Credentials', 'Please enter your username/email and password.');
                   return;
+                }
+                if (isSignup) {
+                  if (authPassword.length < 8) {
+                    Alert.alert('Weak Password', 'Password must be at least 8 characters long.');
+                    return;
+                  }
+                  if (/\s/.test(authPassword)) {
+                    Alert.alert('Invalid Password', 'Password must not contain spaces.');
+                    return;
+                  }
+                  if (!/[A-Z]/.test(authPassword) || !/[a-z]/.test(authPassword) || !/[0-9]/.test(authPassword) || !/[^A-Za-z0-9\s]/.test(authPassword)) {
+                    Alert.alert(
+                      'Weak Password',
+                      'Include at least 1 uppercase letter, 1 lowercase letter, 1 number, and 1 special character.'
+                    );
+                    return;
+                  }
                 }
                 try {
                   const endpoint = isSignup ? '/api/auth/signup' : '/api/auth/login';
@@ -758,6 +783,7 @@ export default function App() {
                     : {
                         username_or_email: cleanId,
                         password: authPassword,
+                        portal: 'driver',
                       };
                   const res = await fetch(`${serverUrl}${endpoint}`, {
                     method: 'POST',
@@ -1491,6 +1517,12 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: '#06b6d4',
+  },
+  passwordRulesText: {
+    fontSize: 11,
+    color: '#a1a1aa',
+    lineHeight: 16,
+    marginBottom: 10,
   },
   authSubmitBtn: {
     backgroundColor: '#06b6d4',

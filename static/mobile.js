@@ -81,10 +81,11 @@ document.addEventListener('DOMContentLoaded', () => {
 // ── Authentication & Security ────────────────────────────────────────────────
 
 async function initMobileAuth() {
-  if (mobileState.token) {
+  if (mobileState.token && mobileState.token !== 'guest_token') {
     try {
-      const res = await fetch('/api/auth/me', {
-        headers: { 'Authorization': `Bearer ${mobileState.token}` }
+      const res = await fetch(`/api/auth/me?_t=${Date.now()}`, {
+        headers: { 'Authorization': `Bearer ${mobileState.token}` },
+        cache: 'no-store'
       });
       if (res.ok) {
         const data = await res.json();
@@ -92,10 +93,24 @@ async function initMobileAuth() {
         return;
       } else if (res.status === 401 || res.status === 403) {
         localStorage.removeItem('nanonavs_token');
+        localStorage.removeItem('nanonavs_user');
         mobileState.token = null;
+      } else {
+        const cachedUser = localStorage.getItem('nanonavs_user');
+        if (cachedUser) {
+          setAuthenticatedUser(JSON.parse(cachedUser));
+          return;
+        }
       }
     } catch (e) {
       console.warn('Session verification fallback:', e);
+      try {
+        const cachedUser = localStorage.getItem('nanonavs_user');
+        if (cachedUser) {
+          setAuthenticatedUser(JSON.parse(cachedUser));
+          return;
+        }
+      } catch (err) {}
     }
   }
 
@@ -105,6 +120,9 @@ async function initMobileAuth() {
 
 function setAuthenticatedUser(user) {
   mobileState.user = user;
+  try {
+    localStorage.setItem('nanonavs_user', JSON.stringify(user));
+  } catch (e) {}
   updateUserUI();
   document.getElementById('auth-modal').classList.remove('open');
   loadRewardsMarketplace();
@@ -122,6 +140,9 @@ function setGuestUser() {
     km_driven: 0.0,
     anomalies_reported: 0
   };
+  try {
+    localStorage.setItem('nanonavs_user', JSON.stringify(mobileState.user));
+  } catch (e) {}
   updateUserUI();
   loadRewardsMarketplace();
 }
@@ -412,6 +433,8 @@ function updateMobileVehicleMarker(lat, lon, heading) {
 
 async function toggleTrip() {
   if (!mobileState.tripActive) {
+    // Unlock background MediaSession audio synchronously inside the user tap gesture
+    if (window.keepAliveEngine) window.keepAliveEngine.start();
     startTrip();
   } else {
     stopTrip();
@@ -449,9 +472,12 @@ async function startTrip() {
   if (bgBanner) bgBanner.style.display = 'flex';
   if (window.lucide) window.lucide.createIcons();
 
-  // Background keepalive & wake-lock
+  // Background keepalive, worker heartbeat & wake-lock
   acquireWakeLock();
   if (window.keepAliveEngine) window.keepAliveEngine.start();
+  if (mobileState.sensorWorker) {
+    mobileState.sensorWorker.postMessage({ type: 'START_HEARTBEAT' });
+  }
   persistMobileTripState();
 
   // Start hardware sensors
@@ -556,9 +582,12 @@ async function stopTrip() {
   if (bgBanner) bgBanner.style.display = 'none';
   if (window.lucide) window.lucide.createIcons();
 
-  // Stop sensors & release locks
+  // Stop sensors, worker heartbeat & release locks
   stopHardwareSensors();
   releaseWakeLock();
+  if (mobileState.sensorWorker) {
+    mobileState.sensorWorker.postMessage({ type: 'STOP_HEARTBEAT' });
+  }
   if (window.keepAliveEngine) window.keepAliveEngine.stop();
   clearPersistedMobileTripState();
   await flushMobileOfflineFrames();
@@ -815,6 +844,7 @@ function onGeolocationUpdate(pos) {
 // ── Sensor Packet Dispatcher (Edge Streamer) ────────────────────────────────
 
 function dispatchSensorPacket(xG, yG, zG, forcedDb) {
+  mobileState.lastAccel = { x: xG, y: yG, z: zG };
   const timestamp = Date.now() / 1000;
   const acoustic = getAcousticReading();
   const dbVal = forcedDb !== undefined ? forcedDb : (acoustic ? acoustic.decibel_level : 68);
@@ -1020,7 +1050,7 @@ async function loadRewardsMarketplace() {
     </div>
   `;
   try {
-    const res = await fetch('/api/rewards/coupons');
+    const res = await fetch(`/api/rewards/coupons?_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json();
     const coupons = data.coupons || [];
 
@@ -1276,9 +1306,11 @@ function initActionListeners() {
         } catch (e) {}
       }
       localStorage.removeItem('nanonavs_token');
+      localStorage.removeItem('nanonavs_user');
       mobileState.token = null;
       setGuestUser();
       localStorage.removeItem('nanonavs_token');
+      localStorage.removeItem('nanonavs_user');
       mobileState.token = null;
       const authModal = document.getElementById('auth-modal');
       if (authModal) authModal.classList.add('open');
@@ -1298,6 +1330,17 @@ function initActionListeners() {
     });
   }
 
+  // Client-side password constraint validator matching backend database rules
+  function validatePasswordClient(pwd) {
+    if (!pwd || pwd.length < 8) return 'Password must be at least 8 characters long.';
+    if (/\s/.test(pwd)) return 'Password must not contain spaces.';
+    if (!/[A-Z]/.test(pwd)) return 'Password must contain at least one uppercase letter.';
+    if (!/[a-z]/.test(pwd)) return 'Password must contain at least one lowercase letter.';
+    if (!/[0-9]/.test(pwd)) return 'Password must contain at least one number.';
+    if (!/[^A-Za-z0-9\s]/.test(pwd)) return 'Password must contain at least one special character (e.g. ! @ # $ %).';
+    return null;
+  }
+
   // Auth Modal Controls
   let isSignupMode = false;
   const tabLogin = document.getElementById('tab-login-btn');
@@ -1306,6 +1349,7 @@ function initActionListeners() {
   const emailField = document.getElementById('auth-email-field');
   const idLbl = document.getElementById('auth-identity-lbl');
   const submitBtn = document.getElementById('btn-auth-submit');
+  const pwdRulesEl = document.getElementById('mobile-password-rules');
 
   if (tabLogin && tabSignup) {
     tabLogin.addEventListener('click', (e) => {
@@ -1315,6 +1359,7 @@ function initActionListeners() {
       tabSignup.classList.remove('active');
       if (nameField) nameField.style.display = 'none';
       if (emailField) emailField.style.display = 'none';
+      if (pwdRulesEl) pwdRulesEl.style.display = 'none';
       if (idLbl) idLbl.innerText = 'Username or Email';
       if (submitBtn) submitBtn.innerText = 'Sign In';
       const errEl = document.getElementById('auth-error-msg');
@@ -1332,6 +1377,7 @@ function initActionListeners() {
       tabLogin.classList.remove('active');
       if (nameField) nameField.style.display = 'flex';
       if (emailField) emailField.style.display = 'flex';
+      if (pwdRulesEl) pwdRulesEl.style.display = 'block';
       if (idLbl) idLbl.innerText = 'Choose Username';
       if (submitBtn) submitBtn.innerText = 'Create Account (+5 pts)';
       const errEl = document.getElementById('auth-error-msg');
@@ -1373,6 +1419,12 @@ function initActionListeners() {
 
     try {
       if (isSignupMode) {
+        const pwdErr = validatePasswordClient(password);
+        if (pwdErr) {
+          errBox.innerText = pwdErr;
+          errBox.style.display = 'block';
+          return;
+        }
         const fullName = document.getElementById('auth-fullname-input').value.trim();
         const rawEmail = document.getElementById('auth-email-input').value.trim();
         const email = rawEmail || (identity.includes('@') ? identity : `${identity}@nanonavs.com`);
@@ -1402,7 +1454,8 @@ function initActionListeners() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             username_or_email: identity,
-            password: password
+            password: password,
+            portal: 'driver'
           })
         });
         const data = await res.json();
@@ -1445,11 +1498,20 @@ function releaseWakeLock() {
 
 function initWorker() {
   try {
-    mobileState.sensorWorker = new Worker('/static/sensor-worker.js');
+    mobileState.sensorWorker = new Worker('/static/sensor-worker.js?v=5.0.0');
     mobileState.sensorWorker.onmessage = (e) => {
       if (!e.data) return;
       if (e.data.type === 'ANOMALY_TRIGGER' || e.data.type === 'ANOMALY_DETECTED') {
         handleServerAnomaly(e.data.payload);
+      } else if (e.data.type === 'HEARTBEAT_TICK') {
+        if (!mobileState.tripActive) return;
+        const now = Date.now();
+        // Keep streaming even if browser throttles main-thread setInterval in background
+        if (!mobileState.lastFrameSendTime || (now - mobileState.lastFrameSendTime) >= 900) {
+          const acc = mobileState.lastAccel || { x: 0.0, y: 0.0, z: 1.0 };
+          dispatchSensorPacket(acc.x, acc.y, acc.z);
+        }
+        persistMobileTripState();
       } else if (e.data.type === 'GAIT_DETECTED') {
         const gaitBanner = document.getElementById('mobile-gait-alert');
         if (gaitBanner) {
@@ -1513,7 +1575,13 @@ async function fetchUniversalHazards() {
 
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js?v=4.0.0')
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
+    navigator.serviceWorker.register('/sw.js?v=5.0.0')
       .then((reg) => {
         reg.update();
         reg.addEventListener('updatefound', () => {
@@ -1521,8 +1589,8 @@ function registerServiceWorker() {
           if (newWorker) {
             newWorker.addEventListener('statechange', () => {
               if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                showMobileToast('New update detected, applying...');
-                setTimeout(() => window.location.reload(true), 1200);
+                showMobileToast('New update v5.0 detected, applying...');
+                setTimeout(() => window.location.reload(true), 1000);
               }
             });
           }
@@ -1611,12 +1679,49 @@ async function flushMobileOfflineFrames() {
   } catch (e) {}
 }
 
+function flushOfflineViaBeacon() {
+  try {
+    const raw = localStorage.getItem(MOBILE_FRAME_QUEUE_KEY);
+    if (!raw) return;
+    const queue = JSON.parse(raw);
+    if (!Array.isArray(queue) || queue.length === 0) return;
+
+    const unsent = [];
+    for (let i = 0; i < queue.length; i++) {
+      const payload = JSON.stringify(queue[i]);
+      let queuedOk = false;
+      if (navigator.sendBeacon) {
+        try {
+          queuedOk = navigator.sendBeacon(
+            '/api/trip/frame',
+            new Blob([payload], { type: 'application/json' })
+          );
+        } catch (err) {}
+      }
+      if (!queuedOk) {
+        try {
+          fetch('/api/trip/frame', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true
+          }).catch(() => {});
+        } catch (err) {
+          unsent.push(queue[i]);
+        }
+      }
+    }
+    localStorage.setItem(MOBILE_FRAME_QUEUE_KEY, JSON.stringify(unsent));
+  } catch (e) {}
+}
+
 function initBackgroundLifecycle() {
   document.addEventListener('visibilitychange', () => {
     if (!mobileState.tripActive) return;
 
     if (document.hidden) {
       persistMobileTripState();
+      flushOfflineViaBeacon();
       if (window.keepAliveEngine) window.keepAliveEngine.resume();
     } else {
       acquireWakeLock();
@@ -1629,6 +1734,7 @@ function initBackgroundLifecycle() {
   window.addEventListener('pagehide', () => {
     if (mobileState.tripActive) {
       persistMobileTripState();
+      flushOfflineViaBeacon();
     }
   });
 
@@ -1672,6 +1778,9 @@ function restoreActiveTripIfAny() {
     document.getElementById('mobile-packets-label').innerText = `${mobileState.packetsStreamed} pkts streamed`;
 
     startHardwareSensors();
+    if (mobileState.sensorWorker) {
+      mobileState.sensorWorker.postMessage({ type: 'START_HEARTBEAT' });
+    }
     flushMobileOfflineFrames();
   } catch (e) {}
 }

@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
@@ -46,7 +46,32 @@ let accelSub = null;
 let gyroSub = null;
 let foregroundLocSub = null;
 let flushTimer = null;
+let appStateSub = null;
 let lastSentMs = 0;
+
+function ensureAppStateListener() {
+  if (appStateSub || typeof AppState?.addEventListener !== 'function') return;
+  appStateSub = AppState.addEventListener('change', async (nextState) => {
+    if (!telemetryState.tripActive) return;
+    if (nextState === 'background' || nextState === 'inactive') {
+      await persistTripState();
+      await flushOfflineFrames();
+    } else if (nextState === 'active') {
+      startImuListeners();
+      await flushOfflineFrames();
+      notifyListeners();
+    }
+  });
+}
+
+function removeAppStateListener() {
+  if (appStateSub) {
+    try {
+      appStateSub.remove();
+    } catch (e) {}
+    appStateSub = null;
+  }
+}
 let isFlushing = false;
 let stateHydrated = false;
 
@@ -539,6 +564,7 @@ export async function startBackgroundTrip({ userId = 'guest_driver', serverUrl }
   telemetryState.permissionLabel = permissionLabel;
 
   startImuListeners();
+  ensureAppStateListener();
   await persistTripState();
   notifyListeners();
 
@@ -584,6 +610,7 @@ export async function stopBackgroundTrip() {
   }
 
   stopImuListeners();
+  removeAppStateListener();
 
   if (foregroundLocSub) {
     foregroundLocSub.remove();
@@ -641,6 +668,7 @@ export async function restoreBackgroundTripIfActive() {
   const snapshot = await hydrateTelemetryState();
   if (snapshot.tripActive) {
     startImuListeners();
+    ensureAppStateListener();
     if (Platform.OS !== 'web') {
       try {
         const running = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);

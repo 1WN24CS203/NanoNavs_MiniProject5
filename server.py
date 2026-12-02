@@ -269,6 +269,7 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     username_or_email: str
     password: str
+    portal: Optional[str] = None
 
 
 class RedeemCouponRequest(BaseModel):
@@ -294,7 +295,7 @@ def extract_current_user(request: Request) -> Optional[dict]:
 
 @app.post("/api/auth/signup")
 async def auth_signup(req: SignupRequest):
-    """Registers a new driver or platform account and returns session token."""
+    """Registers a new driver or server employee account in separated databases and returns session token."""
     user, err = database.create_user(
         username=req.username,
         email=req.email,
@@ -304,18 +305,20 @@ async def auth_signup(req: SignupRequest):
     )
     if err:
         raise HTTPException(status_code=400, detail=err)
-    token = database.create_session(user["user_id"])
-    return {"status": "ok", "token": token, "user": user}
+    scope = "employee" if database.is_employee_role(user.get("role")) else "user"
+    token = database.create_session(user["user_id"], account_type=scope)
+    return {"status": "ok", "token": token, "user": user, "db_scope": scope}
 
 
 @app.post("/api/auth/login")
 async def auth_login(req: LoginRequest):
-    """Authenticates credentials and returns user profile + session token."""
-    user = database.authenticate_user(req.username_or_email, req.password)
+    """Authenticates credentials against the matching User or Employee database and returns session token."""
+    user = database.authenticate_user(req.username_or_email, req.password, portal=req.portal)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid username/email or password")
-    token = database.create_session(user["user_id"])
-    return {"status": "ok", "token": token, "user": user}
+    scope = "employee" if database.is_employee_role(user.get("role")) else "user"
+    token = database.create_session(user["user_id"], account_type=scope)
+    return {"status": "ok", "token": token, "user": user, "db_scope": scope}
 
 
 @app.get("/api/auth/me")

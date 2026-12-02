@@ -18,6 +18,7 @@ let windowSize = 5;
 let cooldownFrames = 0;
 let enableHandlingGuard = true;
 let gravityTracker = { x: 0, y: 0, z: 1.0 };
+let heartbeatTimer = null;
 
 self.onmessage = function (e) {
   const { type, payload } = e.data;
@@ -32,6 +33,17 @@ self.onmessage = function (e) {
   } else if (type === 'PROCESS_FRAME') {
     const frame = payload;
     processSensorFrame(frame);
+  } else if (type === 'START_HEARTBEAT') {
+    const intervalMs = (payload && payload.intervalMs) || 1000;
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+      self.postMessage({ type: 'HEARTBEAT_TICK', payload: { timestamp: Date.now() } });
+    }, intervalMs);
+  } else if (type === 'STOP_HEARTBEAT') {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
   }
 };
 

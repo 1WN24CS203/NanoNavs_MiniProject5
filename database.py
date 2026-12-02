@@ -61,99 +61,246 @@ def _resolve_mongodb_uri() -> Optional[str]:
 
 
 MONGODB_URI = _resolve_mongodb_uri()
+MONGODB_DB_NAME = os.environ.get("MONGODB_DB", "nanonavs").strip() or "nanonavs"
+MONGODB_USER_DB_NAME = os.environ.get("MONGODB_USER_DB", "nanonavs_users").strip() or "nanonavs_users"
+MONGODB_EMPLOYEE_DB_NAME = os.environ.get("MONGODB_EMPLOYEE_DB", "nanonavs_employees").strip() or "nanonavs_employees"
+EMPLOYEE_ROLES = {"admin", "staff", "employee"}
 
 _mongo_client = None
 _mongo_db = None
+_mongo_user_db = None
+_mongo_employee_db = None
 _mongo_seeded = False
 _mongo_last_attempt = 0.0
+_mongo_last_error = None
 
 
-def _ensure_mongo_seeded(mdb):
+def is_employee_role(role: Optional[str]) -> bool:
+    """Returns True when a role belongs to a server employee / console admin."""
+    return (role or "").strip().lower() in EMPLOYEE_ROLES
+
+CANONICAL_COUPONS = [
+    {
+        "coupon_id": "CUP-TYRE-FREE",
+        "title": "Free Tyre Alignment & Nitrogen",
+        "brand": "Apollo / MRF Tyres",
+        "category": "Service",
+        "points_cost": 200,
+        "discount_val": "FREE SERVICE",
+        "description": "Full 4-wheel laser alignment check and nitrogen tire inflation voucher.",
+        "icon": "disc",
+        "expiry_days": 60,
+    },
+    {
+        "coupon_id": "CUP-COFFEE-50",
+        "title": "50% Off Highway Brew",
+        "brand": "Third Wave Coffee / CCD",
+        "category": "Food",
+        "points_cost": 240,
+        "discount_val": "50% OFF",
+        "description": "Enjoy 50% discount on any espresso or cold brew at participating drive-thrus.",
+        "icon": "coffee",
+        "expiry_days": 45,
+    },
+    {
+        "coupon_id": "CUP-FASTAG-50",
+        "title": "₹50 FASTag Toll Credit",
+        "brand": "NHAI / PayTM FASTag",
+        "category": "Toll",
+        "points_cost": 300,
+        "discount_val": "₹50 FREE",
+        "description": "Instant top-up to your linked vehicle FASTag RFID pass for highway tolling.",
+        "icon": "navigation-2",
+        "expiry_days": 60,
+    },
+    {
+        "coupon_id": "CUP-FUEL-100",
+        "title": "₹100 Fuel Cashback Voucher",
+        "brand": "HPCL / Indian Oil",
+        "category": "Fuel",
+        "points_cost": 500,
+        "discount_val": "₹100 OFF",
+        "description": "Valid on petrol or diesel purchase of ₹500 or more at participating fuel pumps.",
+        "icon": "fuel",
+        "expiry_days": 30,
+    },
+    {
+        "coupon_id": "CUP-WASH-200",
+        "title": "₹200 Off Express Vehicle Spa",
+        "brand": "SpeedWash Auto Hub",
+        "category": "Service",
+        "points_cost": 800,
+        "discount_val": "₹200 OFF",
+        "description": "Complete exterior pressure wash, high-density snow foam rinse, and tyre gloss.",
+        "icon": "sparkles",
+        "expiry_days": 30,
+    },
+]
+
+
+def _ensure_mongo_seeded(mdb, user_db=None, emp_db=None):
     global _mongo_seeded
     if _mongo_seeded or mdb is None:
         return
     try:
-        if mdb.users.count_documents({}) == 0:
-            now_str = datetime.now().isoformat()
+        user_db = user_db or _mongo_user_db or mdb.client[MONGODB_USER_DB_NAME]
+        emp_db = emp_db or _mongo_employee_db or mdb.client[MONGODB_EMPLOYEE_DB_NAME]
+
+        # 1. One-time non-destructive migration from legacy single-DB collections
+        try:
+            for legacy_doc in mdb.users.find({}):
+                clean = {k: v for k, v in legacy_doc.items() if k != "_id"}
+                uid = clean.get("user_id")
+                if not uid:
+                    continue
+                if is_employee_role(clean.get("role")):
+                    if not emp_db.employees.find_one({"$or": [{"user_id": uid}, {"username": clean.get("username")}]}):
+                        emp_db.employees.insert_one(dict(clean))
+                else:
+                    if not user_db.users.find_one({"$or": [{"user_id": uid}, {"username": clean.get("username")}]}):
+                        user_db.users.insert_one(dict(clean))
+
+            for legacy_uc in mdb.user_coupons.find({}):
+                clean_uc = {k: v for k, v in legacy_uc.items() if k != "_id"}
+                if clean_uc.get("redemption_id") and not user_db.user_coupons.find_one({"redemption_id": clean_uc["redemption_id"]}):
+                    user_db.user_coupons.insert_one(dict(clean_uc))
+
+            for legacy_sess in mdb.sessions.find({}):
+                clean_s = {k: v for k, v in legacy_sess.items() if k != "_id"}
+                tok = clean_s.get("token")
+                uid = clean_s.get("user_id")
+                if not tok or not uid:
+                    continue
+                if emp_db.employees.find_one({"user_id": uid}):
+                    if not emp_db.sessions.find_one({"token": tok}):
+                        emp_db.sessions.insert_one(dict(clean_s))
+                elif not user_db.sessions.find_one({"token": tok}):
+                    user_db.sessions.insert_one(dict(clean_s))
+        except Exception as mig_err:
+            print(f"[NanoNavs DB] Legacy user/employee migration notice: {mig_err}")
+
+        # 2. Seed Server Employee database (nanonavs_employees)
+        now_str = datetime.now().isoformat()
+        if emp_db.employees.count_documents({}) == 0:
             admin_pw, admin_salt = hash_password("admin123")
+            emp_db.employees.insert_one({
+                "user_id": "USR-ADMIN-01",
+                "username": "admin",
+                "email": "admin@nanonavs.internal",
+                "password_hash": admin_pw,
+                "salt": admin_salt,
+                "full_name": "Server Platform Admin",
+                "role": "admin",
+                "points_balance": 9,
+                "km_driven": 120.0,
+                "anomalies_reported": 14,
+                "last_latitude": None,
+                "last_longitude": None,
+                "last_seen_at": time.time(),
+                "created_at": now_str,
+            })
+
+        # 3. Seed User / Driver database (nanonavs_users)
+        if user_db.users.count_documents({"user_id": {"$ne": "guest_driver"}}) == 0:
             driver_pw, driver_salt = hash_password("driver123")
-            mdb.users.insert_many([
-                {
-                    "user_id": "USR-ADMIN-01",
-                    "username": "admin",
-                    "email": "admin@nanonavs.internal",
-                    "password_hash": admin_pw,
-                    "salt": admin_salt,
-                    "full_name": "Server Platform Admin",
-                    "role": "admin",
-                    "points_balance": 9,
-                    "km_driven": 120.0,
-                    "anomalies_reported": 14,
-                    "last_latitude": None,
-                    "last_longitude": None,
-                    "last_seen_at": time.time(),
-                    "created_at": now_str,
-                },
-                {
-                    "user_id": "USR-DRIVER-01",
-                    "username": "driver1",
-                    "email": "driver@nanonavs.com",
-                    "password_hash": driver_pw,
-                    "salt": driver_salt,
-                    "full_name": "Rahul Sharma",
-                    "role": "driver",
-                    "points_balance": 5,
-                    "km_driven": 48.2,
-                    "anomalies_reported": 7,
-                    "last_latitude": None,
-                    "last_longitude": None,
-                    "last_seen_at": time.time(),
-                    "created_at": now_str,
-                },
-            ])
-        if mdb.coupons.count_documents({}) == 0:
-            mdb.coupons.insert_many([
-                {"coupon_id": "CUP-FUEL-100", "title": "₹100 Fuel Cashback Voucher", "brand": "HPCL / Indian Oil", "category": "Fuel", "points_cost": 5, "discount_val": "₹100 OFF", "description": "Valid on petrol or diesel purchase of ₹500 or more at participating fuel pumps.", "icon": "fuel", "expiry_days": 30},
-                {"coupon_id": "CUP-FASTAG-50", "title": "₹50 FASTag Toll Credit", "brand": "NHAI / PayTM FASTag", "category": "Toll", "points_cost": 3, "discount_val": "₹50 FREE", "description": "Instant top-up to your linked vehicle FASTag RFID pass for highway tolling.", "icon": "navigation-2", "expiry_days": 60},
-                {"coupon_id": "CUP-COFFEE-50", "title": "50% Off Highway Brew", "brand": "Third Wave Coffee / CCD", "category": "Food", "points_cost": 2, "discount_val": "50% OFF", "description": "Enjoy 50% discount on any espresso or cold brew at participating drive-thrus.", "icon": "coffee", "expiry_days": 45},
-                {"coupon_id": "CUP-WASH-200", "title": "₹200 Off Express Vehicle Spa", "brand": "SpeedWash Auto Hub", "category": "Service", "points_cost": 7, "discount_val": "₹200 OFF", "description": "Complete exterior pressure wash, high-density snow foam rinse, and tyre gloss.", "icon": "sparkles", "expiry_days": 30},
-                {"coupon_id": "CUP-TYRE-FREE", "title": "Free Tyre Alignment & Nitrogen", "brand": "Apollo / MRF Tyres", "category": "Service", "points_cost": 3, "discount_val": "FREE SERVICE", "description": "Full 4-wheel laser alignment check and nitrogen tire inflation voucher.", "icon": "disc", "expiry_days": 60},
-            ])
+            user_db.users.insert_one({
+                "user_id": "USR-DRIVER-01",
+                "username": "driver1",
+                "email": "driver@nanonavs.com",
+                "password_hash": driver_pw,
+                "salt": driver_salt,
+                "full_name": "Rahul Sharma",
+                "role": "driver",
+                "points_balance": 5,
+                "km_driven": 48.2,
+                "anomalies_reported": 7,
+                "last_latitude": None,
+                "last_longitude": None,
+                "last_seen_at": time.time(),
+                "created_at": now_str,
+            })
+
+        # 4. Always upsert canonical coupons so MongoDB immediately reflects updated 2x+ pricing
+        for c in CANONICAL_COUPONS:
+            mdb.coupons.update_one(
+                {"coupon_id": c["coupon_id"]},
+                {"$set": dict(c)},
+                upsert=True,
+            )
+
+        # 5. Indexes across telemetry, user, and employee databases on the same cluster
         mdb.anomalies.create_index([("latitude", 1), ("longitude", 1)])
         mdb.anomalies.create_index([("timestamp", -1)])
         mdb.anomalies.create_index([("updated_at", -1)])
-        mdb.sessions.create_index([("token", 1)], unique=True)
         mdb.active_drivers.create_index([("user_id", 1)], unique=True)
+
+        user_db.users.create_index([("username", 1)], unique=True)
+        user_db.users.create_index([("email", 1)], unique=True)
+        user_db.users.create_index([("user_id", 1)], unique=True)
+        user_db.sessions.create_index([("token", 1)], unique=True)
+        user_db.user_coupons.create_index([("user_id", 1), ("redeemed_at", -1)])
+
+        emp_db.employees.create_index([("username", 1)], unique=True)
+        emp_db.employees.create_index([("email", 1)], unique=True)
+        emp_db.employees.create_index([("user_id", 1)], unique=True)
+        emp_db.sessions.create_index([("token", 1)], unique=True)
+
         _mongo_seeded = True
     except Exception as e:
         print(f"[NanoNavs DB] MongoDB seed warning: {e}")
 
 
 def get_mongo_db():
-    global _mongo_client, _mongo_db, MONGODB_URI, _mongo_last_attempt
+    global _mongo_client, _mongo_db, _mongo_user_db, _mongo_employee_db, MONGODB_URI, _mongo_last_attempt, _mongo_last_error
     if not MONGODB_URI:
         MONGODB_URI = _resolve_mongodb_uri()
     if _mongo_db is None and MONGODB_URI:
         now = time.time()
-        # Avoid hammering unreachable MongoDB on every single request (retry every 30s)
-        if _mongo_last_attempt and (now - _mongo_last_attempt) < 30.0:
+        if _mongo_last_attempt and (now - _mongo_last_attempt) < 5.0:
             return None
         _mongo_last_attempt = now
         try:
             import pymongo
-            _mongo_client = pymongo.MongoClient(MONGODB_URI, serverSelectionTimeoutMS=3000)
+            client_kwargs = {"serverSelectionTimeoutMS": 4000}
+            if "mongodb+srv://" in MONGODB_URI or "tls=true" in MONGODB_URI.lower() or "ssl=true" in MONGODB_URI.lower():
+                try:
+                    import certifi
+                    client_kwargs["tlsCAFile"] = certifi.where()
+                except ImportError:
+                    pass
+            _mongo_client = pymongo.MongoClient(MONGODB_URI, **client_kwargs)
             _mongo_client.admin.command("ping")
             try:
                 _mongo_db = _mongo_client.get_default_database()
             except Exception:
-                _mongo_db = _mongo_client["nanonavs"]
+                _mongo_db = _mongo_client[MONGODB_DB_NAME]
             if _mongo_db is None or _mongo_db.name in ("admin", "test", ""):
-                _mongo_db = _mongo_client["nanonavs"]
-            _ensure_mongo_seeded(_mongo_db)
+                _mongo_db = _mongo_client[MONGODB_DB_NAME]
+            _mongo_user_db = _mongo_client[MONGODB_USER_DB_NAME]
+            _mongo_employee_db = _mongo_client[MONGODB_EMPLOYEE_DB_NAME]
+            _mongo_last_error = None
+            _ensure_mongo_seeded(_mongo_db, _mongo_user_db, _mongo_employee_db)
         except Exception as e:
-            print(f"[NanoNavs DB] MongoDB connection error: {e}. Using SQL/SQLite.")
+            _mongo_last_error = str(e)
+            print(f"[NanoNavs DB] MongoDB connection error: {e}. Using SQL/SQLite fallback.")
             _mongo_db = None
+            _mongo_user_db = None
+            _mongo_employee_db = None
     return _mongo_db
+
+
+def get_mongo_user_db():
+    """Returns the dedicated User / Driver MongoDB database in the same cluster."""
+    if get_mongo_db() is not None:
+        return _mongo_user_db
+    return None
+
+
+def get_mongo_employee_db():
+    """Returns the dedicated Server Employee MongoDB database in the same cluster."""
+    if get_mongo_db() is not None:
+        return _mongo_employee_db
+    return None
 
 
 def get_db_engine() -> str:
@@ -171,13 +318,23 @@ def get_db_status() -> dict:
             "engine": "MongoDB",
             "type": "nosql",
             "connected": True,
+            "single_db_mode": True,
+            "same_cluster": True,
             "database": mdb.name,
+            "user_database": _mongo_user_db.name if _mongo_user_db is not None else MONGODB_USER_DB_NAME,
+            "employee_database": _mongo_employee_db.name if _mongo_employee_db is not None else MONGODB_EMPLOYEE_DB_NAME,
         }
     return {
         "engine": "SQL (SQLite)",
         "type": "sql",
         "connected": True,
+        "single_db_mode": not bool(MONGODB_URI),
+        "same_cluster": True,
+        "mongo_configured": bool(MONGODB_URI),
+        "mongo_error": _mongo_last_error,
         "database": os.path.basename(DB_PATH),
+        "user_database": "users",
+        "employee_database": "employees",
     }
 
 
@@ -225,6 +382,35 @@ def init_db():
         created_at REAL NOT NULL,
         expires_at REAL NOT NULL,
         FOREIGN KEY(user_id) REFERENCES users(user_id)
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS employees (
+        user_id TEXT PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        full_name TEXT NOT NULL,
+        role TEXT DEFAULT 'staff',
+        points_balance INTEGER DEFAULT 0,
+        km_driven REAL DEFAULT 0.0,
+        anomalies_reported INTEGER DEFAULT 0,
+        last_latitude REAL,
+        last_longitude REAL,
+        last_seen_at REAL,
+        created_at TEXT NOT NULL
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS employee_sessions (
+        token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        expires_at REAL NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES employees(user_id)
     );
     """)
 
@@ -347,7 +533,30 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_complaint_status ON complaints(status);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_employees_username ON employees(username);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_emp_sessions_token ON employee_sessions(token);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_active_drivers_updated ON active_drivers(updated_at);")
+
+    # Migrate any pre-existing SQLite employee accounts from users -> employees
+    cursor.execute("SELECT * FROM users WHERE LOWER(role) IN ('admin', 'staff', 'employee');")
+    for emp_row in cursor.fetchall():
+        emp = dict(emp_row)
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO employees (
+                user_id, username, email, password_hash, salt,
+                full_name, role, points_balance, km_driven,
+                anomalies_reported, last_latitude, last_longitude, last_seen_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                emp["user_id"], emp["username"], emp["email"], emp["password_hash"], emp["salt"],
+                emp["full_name"], emp["role"], emp.get("points_balance", 0), emp.get("km_driven", 0.0),
+                emp.get("anomalies_reported", 0), emp.get("last_latitude"), emp.get("last_longitude"),
+                emp.get("last_seen_at"), emp["created_at"],
+            ),
+        )
+        cursor.execute("DELETE FROM users WHERE user_id = ?;", (emp["user_id"],))
 
     conn.commit()
 
@@ -356,12 +565,18 @@ def init_db():
         seed_baseline_users(cursor)
         conn.commit()
 
-    cursor.execute("SELECT COUNT(*) as count FROM coupons;")
+    cursor.execute("SELECT COUNT(*) as count FROM employees;")
     if cursor.fetchone()["count"] == 0:
-        seed_baseline_coupons(cursor)
+        seed_baseline_employees(cursor)
         conn.commit()
 
+    seed_baseline_coupons(cursor)
+    conn.commit()
     conn.close()
+
+    # Initialize MongoDB immediately if MONGODB_URI is configured so single-DB state & prices are synced
+    if MONGODB_URI:
+        get_mongo_db()
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -407,21 +622,31 @@ def wipe_all_test_data() -> dict:
     cursor.execute("DELETE FROM trips;")
     cursor.execute("DELETE FROM user_coupons;")
     cursor.execute("DELETE FROM active_drivers;")
-    cursor.execute("DELETE FROM users WHERE username != 'admin';")
-    cursor.execute("UPDATE users SET points_balance = 0, km_driven = 0.0, anomalies_reported = 0 WHERE username = 'admin';")
+    cursor.execute("DELETE FROM sessions;")
+    cursor.execute("DELETE FROM users WHERE username != 'driver1';")
+    cursor.execute("DELETE FROM employee_sessions;")
+    cursor.execute("DELETE FROM employees WHERE username != 'admin';")
+    cursor.execute("UPDATE employees SET points_balance = 0, km_driven = 0.0, anomalies_reported = 0 WHERE username = 'admin';")
     conn.commit()
     conn.close()
 
     mdb = get_mongo_db()
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
     if mdb is not None:
         try:
             mdb.anomalies.delete_many({})
             mdb.complaints.delete_many({})
             mdb.trips.delete_many({})
-            mdb.user_coupons.delete_many({})
             mdb.active_drivers.delete_many({})
-            mdb.users.delete_many({"username": {"$ne": "admin"}})
-            mdb.users.update_one({"username": "admin"}, {"$set": {"points_balance": 0, "km_driven": 0.0, "anomalies_reported": 0}})
+            if user_db is not None:
+                user_db.user_coupons.delete_many({})
+                user_db.sessions.delete_many({})
+                user_db.users.delete_many({"username": {"$nin": ["driver1", "guest"]}})
+            if emp_db is not None:
+                emp_db.sessions.delete_many({})
+                emp_db.employees.delete_many({"username": {"$ne": "admin"}})
+                emp_db.employees.update_one({"username": "admin"}, {"$set": {"points_balance": 0, "km_driven": 0.0, "anomalies_reported": 0}})
         except Exception as e:
             print(f"[NanoNavs DB] MongoDB wipe error: {e}")
 
@@ -1230,53 +1455,21 @@ def hash_password(password: str, salt: Optional[str] = None) -> Tuple[str, str]:
     return pw_hash, salt
 
 
-def _mirror_user_to_sqlite(doc: dict):
-    """Best-effort mirror of user record into local SQLite so login survives offline/Mongo restarts."""
-    try:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            INSERT INTO users (
-                user_id, username, email, password_hash, salt,
-                full_name, role, points_balance, km_driven,
-                anomalies_reported, last_latitude, last_longitude, last_seen_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                username = excluded.username,
-                email = excluded.email,
-                password_hash = excluded.password_hash,
-                salt = excluded.salt,
-                full_name = excluded.full_name,
-                role = excluded.role,
-                points_balance = excluded.points_balance,
-                km_driven = excluded.km_driven,
-                anomalies_reported = excluded.anomalies_reported,
-                last_latitude = excluded.last_latitude,
-                last_longitude = excluded.last_longitude,
-                last_seen_at = excluded.last_seen_at
-            """,
-            (
-                doc["user_id"],
-                doc["username"],
-                doc["email"],
-                doc["password_hash"],
-                doc["salt"],
-                doc.get("full_name") or doc["username"],
-                doc.get("role", "driver"),
-                int(doc.get("points_balance", 5) or 0),
-                float(doc.get("km_driven", 0.0) or 0.0),
-                int(doc.get("anomalies_reported", 0) or 0),
-                doc.get("last_latitude"),
-                doc.get("last_longitude"),
-                doc.get("last_seen_at"),
-                doc.get("created_at") or datetime.now().isoformat(),
-            ),
-        )
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
+def validate_password_strength(password: str) -> Optional[str]:
+    """Enforces strong password constraints for account registration."""
+    if not password or len(password) < 8:
+        return "Password must be at least 8 characters long."
+    if any(ch.isspace() for ch in password):
+        return "Password cannot contain spaces."
+    if not any(ch.isupper() for ch in password):
+        return "Password must include at least 1 uppercase letter (A-Z)."
+    if not any(ch.islower() for ch in password):
+        return "Password must include at least 1 lowercase letter (a-z)."
+    if not any(ch.isdigit() for ch in password):
+        return "Password must include at least 1 number (0-9)."
+    if not any(not ch.isalnum() for ch in password):
+        return "Password must include at least 1 special character (e.g. @, #, !, $)."
+    return None
 
 
 def create_user(
@@ -1288,26 +1481,31 @@ def create_user(
 ) -> Tuple[Optional[dict], Optional[str]]:
     """Creates a new user with salted credentials and welcome reward points."""
     username = (username or "").strip().lower()
-    if not username:
-        return None, "Username is required."
-    if not password:
-        return None, "Password is required."
+    if not username or len(username) < 3:
+        return None, "Username must be at least 3 characters."
+    pw_err = validate_password_strength(password)
+    if pw_err:
+        return None, pw_err
 
     email = (email or "").strip().lower()
     if not email:
         email = username if "@" in username else f"{username}@nanonavs.com"
     full_name = (full_name or "").strip() or username
 
-    user_id = f"USR-{uuid.uuid4().hex[:10].upper()}"
+    role_clean = (role or "driver").strip().lower() or "driver"
+    is_emp = is_employee_role(role_clean)
+    user_id = f"{'EMP' if is_emp else 'USR'}-{uuid.uuid4().hex[:10].upper()}"
     pw_hash, salt = hash_password(password)
     now_str = datetime.now().isoformat()
     now_ts = time.time()
-    welcome_points = 5
+    welcome_points = 0 if is_emp else 5
 
-    mdb = get_mongo_db()
-    if mdb is not None:
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if user_db is not None and emp_db is not None:
         try:
-            if mdb.users.find_one({"$or": [{"username": username}, {"email": email}]}):
+            query = {"$or": [{"username": username}, {"email": email}]}
+            if user_db.users.find_one(query) or emp_db.employees.find_one(query):
                 return None, "Username or email is already registered."
             doc = {
                 "user_id": user_id,
@@ -1316,7 +1514,7 @@ def create_user(
                 "password_hash": pw_hash,
                 "salt": salt,
                 "full_name": full_name,
-                "role": role,
+                "role": role_clean,
                 "points_balance": welcome_points,
                 "km_driven": 0.0,
                 "anomalies_reported": 0,
@@ -1325,61 +1523,90 @@ def create_user(
                 "last_seen_at": now_ts,
                 "created_at": now_str,
             }
-            mdb.users.insert_one(dict(doc))
-            _mirror_user_to_sqlite(doc)
+            if is_emp:
+                emp_db.employees.insert_one(dict(doc))
+            else:
+                user_db.users.insert_one(dict(doc))
             return _safe_user_dict(doc), None
         except Exception as e:
             print(f"[NanoNavs DB] MongoDB create_user error: {e}")
+            return None, "Database write error while registering user."
 
     conn = get_db_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM users WHERE username = ? OR email = ?", (username, email))
+    cursor.execute("SELECT user_id FROM users WHERE username = ? OR email = ?", (username, email))
+    if cursor.fetchone():
+        conn.close()
+        return None, "Username or email is already registered."
+    cursor.execute("SELECT user_id FROM employees WHERE username = ? OR email = ?", (username, email))
     if cursor.fetchone():
         conn.close()
         return None, "Username or email is already registered."
 
+    target_table = "employees" if is_emp else "users"
     cursor.execute(
-        """
-        INSERT INTO users (
+        f"""
+        INSERT INTO {target_table} (
             user_id, username, email, password_hash, salt,
             full_name, role, points_balance, km_driven,
             anomalies_reported, last_seen_at, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, 0, ?, ?)
         """,
-        (user_id, username, email, pw_hash, salt, full_name, role, welcome_points, now_ts, now_str),
+        (user_id, username, email, pw_hash, salt, full_name, role_clean, welcome_points, now_ts, now_str),
     )
     conn.commit()
 
-    cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
+    cursor.execute(f"SELECT * FROM {target_table} WHERE user_id = ?", (user_id,))
     user = _safe_user_dict(dict(cursor.fetchone()))
     conn.close()
     return user, None
 
 
-def authenticate_user(username_or_email: str, password: str) -> Optional[dict]:
-    """Validates user credentials against MongoDB and SQLite, returning calibrated user profile dict."""
+def authenticate_user(username_or_email: str, password: str, portal: Optional[str] = None) -> Optional[dict]:
+    """
+    Validates user or server employee credentials against separated databases:
+    - portal='driver'/'user': checks User DB only
+    - portal='employee'/'staff'/'admin'/'console': checks Server Employee DB only
+    - portal=None: checks User DB then Employee DB
+    """
     target = (username_or_email or "").strip().lower()
     if not target or not password:
         return None
 
-    mdb = get_mongo_db()
-    if mdb is not None:
+    portal_clean = (portal or "").strip().lower()
+    check_users = portal_clean in ("", "driver", "user", "mobile")
+    check_employees = portal_clean in ("", "employee", "staff", "admin", "console", "server")
+
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if user_db is not None and emp_db is not None:
         try:
-            row = mdb.users.find_one({"$or": [{"username": target}, {"email": target}]})
-            if row:
-                pw_hash, _ = hash_password(password, salt=row["salt"])
-                if pw_hash != row["password_hash"]:
-                    return None
-                _mirror_user_to_sqlite(row)
-                return _safe_user_dict(row)
+            row = None
+            query = {"$or": [{"username": target}, {"email": target}]}
+            if check_users:
+                row = user_db.users.find_one(query)
+            if not row and check_employees:
+                row = emp_db.employees.find_one(query)
+            if not row:
+                return None
+            pw_hash, _ = hash_password(password, salt=row["salt"])
+            if pw_hash != row["password_hash"]:
+                return None
+            return _safe_user_dict(row)
         except Exception as e:
             print(f"[NanoNavs DB] MongoDB authenticate_user error: {e}")
+            return None
 
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM users WHERE username = ? OR email = ?", (target, target))
-    row = cursor.fetchone()
+    row = None
+    if check_users:
+        cursor.execute("SELECT * FROM users WHERE username = ? OR email = ?", (target, target))
+        row = cursor.fetchone()
+    if not row and check_employees:
+        cursor.execute("SELECT * FROM employees WHERE username = ? OR email = ?", (target, target))
+        row = cursor.fetchone()
     if not row:
         conn.close()
         return None
@@ -1391,45 +1618,45 @@ def authenticate_user(username_or_email: str, password: str) -> Optional[dict]:
         return None
 
     conn.close()
-    # If MongoDB is available and missed this locally created user, sync it up
-    if mdb is not None:
-        try:
-            if not mdb.users.find_one({"user_id": row_dict["user_id"]}):
-                mdb.users.insert_one(dict(row_dict))
-        except Exception:
-            pass
     return _safe_user_dict(row_dict)
 
 
-def create_session(user_id: str, days: int = 30) -> str:
-    """Generates an authenticated session token and persists to both MongoDB & SQLite."""
+def create_session(user_id: str, days: int = 30, account_type: Optional[str] = None) -> str:
+    """Generates an authenticated session token in the matching user or employee database."""
     token = secrets.token_hex(32)
     now = time.time()
     expires_at = now + (days * 86400)
 
-    mdb = get_mongo_db()
-    if mdb is not None:
+    is_emp = account_type == "employee"
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if user_db is not None and emp_db is not None:
         try:
-            mdb.sessions.insert_one({"token": token, "user_id": user_id, "created_at": now, "expires_at": expires_at})
-        except Exception:
-            pass
+            if not is_emp and account_type is None:
+                is_emp = bool(emp_db.employees.find_one({"user_id": user_id}))
+            target_db = emp_db if is_emp else user_db
+            target_db.sessions.insert_one({"token": token, "user_id": user_id, "created_at": now, "expires_at": expires_at})
+            return token
+        except Exception as e:
+            print(f"[NanoNavs DB] MongoDB create_session error: {e}")
 
-    try:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            "INSERT OR REPLACE INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-            (token, user_id, now, expires_at),
-        )
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    if not is_emp and account_type is None:
+        cursor.execute("SELECT 1 FROM employees WHERE user_id = ?", (user_id,))
+        is_emp = cursor.fetchone() is not None
+    session_table = "employee_sessions" if is_emp else "sessions"
+    cursor.execute(
+        f"INSERT OR REPLACE INTO {session_table} (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        (token, user_id, now, expires_at),
+    )
+    conn.commit()
+    conn.close()
     return token
 
 
-def _ensure_guest_driver_mongo(mdb) -> dict:
-    guest = mdb.users.find_one({"user_id": "guest_driver"})
+def _ensure_guest_driver_mongo(user_db) -> dict:
+    guest = user_db.users.find_one({"user_id": "guest_driver"})
     if not guest:
         guest = {
             "user_id": "guest_driver",
@@ -1447,27 +1674,34 @@ def _ensure_guest_driver_mongo(mdb) -> dict:
             "last_seen_at": time.time(),
             "created_at": datetime.now().isoformat(),
         }
-        mdb.users.insert_one(dict(guest))
+        user_db.users.insert_one(dict(guest))
     return guest
 
 
 def get_user_by_token(token: str) -> Optional[dict]:
-    """Retrieves authenticated user profile from MongoDB or SQLite given an active session token."""
+    """Retrieves authenticated user or server employee profile from separated DBs given an active session token."""
     if not token:
         return None
 
-    mdb = get_mongo_db()
-    if mdb is not None:
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if user_db is not None and emp_db is not None:
         try:
             if token in ("guest_token", "guest"):
-                return _safe_user_dict(_ensure_guest_driver_mongo(mdb))
-            sess = mdb.sessions.find_one({"token": token, "expires_at": {"$gt": time.time()}})
+                return _safe_user_dict(_ensure_guest_driver_mongo(user_db))
+            now_ts = time.time()
+            sess = user_db.sessions.find_one({"token": token, "expires_at": {"$gt": now_ts}})
             if sess:
-                user_doc = mdb.users.find_one({"user_id": sess["user_id"]})
-                if user_doc:
-                    return _safe_user_dict(user_doc)
-        except Exception:
-            pass
+                user_doc = user_db.users.find_one({"user_id": sess["user_id"]})
+                return _safe_user_dict(user_doc) if user_doc else None
+            emp_sess = emp_db.sessions.find_one({"token": token, "expires_at": {"$gt": now_ts}})
+            if emp_sess:
+                emp_doc = emp_db.employees.find_one({"user_id": emp_sess["user_id"]})
+                return _safe_user_dict(emp_doc) if emp_doc else None
+            return None
+        except Exception as e:
+            print(f"[NanoNavs DB] MongoDB get_user_by_token error: {e}")
+            return None
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -1493,22 +1727,33 @@ def get_user_by_token(token: str) -> Optional[dict]:
     now = time.time()
     cursor.execute("SELECT * FROM sessions WHERE token = ? AND expires_at > ?", (token, now))
     session = cursor.fetchone()
-    if not session:
+    if session:
+        cursor.execute("SELECT * FROM users WHERE user_id = ?", (session["user_id"],))
+        row = cursor.fetchone()
         conn.close()
-        return None
+        return _safe_user_dict(dict(row)) if row else None
 
-    cursor.execute("SELECT * FROM users WHERE user_id = ?", (session["user_id"],))
-    row = cursor.fetchone()
+    cursor.execute("SELECT * FROM employee_sessions WHERE token = ? AND expires_at > ?", (token, now))
+    emp_session = cursor.fetchone()
+    if emp_session:
+        cursor.execute("SELECT * FROM employees WHERE user_id = ?", (emp_session["user_id"],))
+        row = cursor.fetchone()
+        conn.close()
+        return _safe_user_dict(dict(row)) if row else None
+
     conn.close()
-    return _safe_user_dict(dict(row)) if row else None
+    return None
 
 
 def delete_session(token: str):
-    """Logs out user by destroying the session token in MongoDB and SQLite."""
-    mdb = get_mongo_db()
-    if mdb is not None:
+    """Logs out user or employee by destroying the session token in separated DBs."""
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if user_db is not None and emp_db is not None:
         try:
-            mdb.sessions.delete_one({"token": token})
+            user_db.sessions.delete_one({"token": token})
+            emp_db.sessions.delete_one({"token": token})
+            return
         except Exception:
             pass
 
@@ -1516,6 +1761,7 @@ def delete_session(token: str):
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        cursor.execute("DELETE FROM employee_sessions WHERE token = ?", (token,))
         conn.commit()
         conn.close()
     except Exception:
@@ -1523,13 +1769,15 @@ def delete_session(token: str):
 
 
 def get_user_by_id(user_id: str) -> Optional[dict]:
-    """Retrieves user profile by ID."""
-    mdb = get_mongo_db()
-    if mdb is not None:
+    """Retrieves user or server employee profile by ID."""
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if user_db is not None and emp_db is not None:
         try:
             if user_id == "guest_driver":
-                return _safe_user_dict(_ensure_guest_driver_mongo(mdb))
-            return _safe_user_dict(mdb.users.find_one({"user_id": user_id}))
+                return _safe_user_dict(_ensure_guest_driver_mongo(user_db))
+            doc = user_db.users.find_one({"user_id": user_id}) or emp_db.employees.find_one({"user_id": user_id})
+            return _safe_user_dict(doc)
         except Exception:
             pass
 
@@ -1537,6 +1785,9 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
+    if not row:
+        cursor.execute("SELECT * FROM employees WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
     conn.close()
     return _safe_user_dict(dict(row)) if row else None
 
@@ -1557,11 +1808,12 @@ def calibrate_user_telemetry(
         return None
 
     now_ts = time.time()
-    mdb = get_mongo_db()
-    if mdb is not None:
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if user_db is not None and emp_db is not None:
         try:
             if user_id == "guest_driver":
-                _ensure_guest_driver_mongo(mdb)
+                _ensure_guest_driver_mongo(user_db)
             inc_ops = {}
             if delta_km:
                 inc_ops["km_driven"] = float(delta_km)
@@ -1578,17 +1830,24 @@ def calibrate_user_telemetry(
             if inc_ops:
                 update_doc["$inc"] = inc_ops
 
-            doc = mdb.users.find_one_and_update(
+            doc = user_db.users.find_one_and_update(
                 {"user_id": user_id},
                 update_doc,
                 return_document=True,
             )
+            if not doc:
+                doc = emp_db.employees.find_one_and_update(
+                    {"user_id": user_id},
+                    update_doc,
+                    return_document=True,
+                )
             return _safe_user_dict(doc)
         except Exception as e:
             print(f"[NanoNavs DB] MongoDB calibrate_user error: {e}")
 
     conn = get_db_connection()
     cursor = conn.cursor()
+    target_table = "users"
     cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
     if not row:
@@ -1608,8 +1867,13 @@ def calibrate_user_telemetry(
             cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
             row = cursor.fetchone()
         else:
-            conn.close()
-            return None
+            cursor.execute("SELECT * FROM employees WHERE user_id = ?", (user_id,))
+            row = cursor.fetchone()
+            if row:
+                target_table = "employees"
+            else:
+                conn.close()
+                return None
 
     new_km = round(float(row["km_driven"] or 0.0) + float(delta_km or 0.0), 2)
     new_anom = int(row["anomalies_reported"] or 0) + int(delta_anomalies or 0)
@@ -1618,8 +1882,8 @@ def calibrate_user_telemetry(
     new_lon = float(longitude) if longitude is not None else row["last_longitude"]
 
     cursor.execute(
-        """
-        UPDATE users
+        f"""
+        UPDATE {target_table}
         SET km_driven = ?, anomalies_reported = ?, points_balance = ?,
             last_latitude = ?, last_longitude = ?, last_seen_at = ?
         WHERE user_id = ?
@@ -1627,7 +1891,7 @@ def calibrate_user_telemetry(
         (new_km, new_anom, new_pts, new_lat, new_lon, now_ts, user_id),
     )
     conn.commit()
-    cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
+    cursor.execute(f"SELECT * FROM {target_table} WHERE user_id = ?", (user_id,))
     updated = _safe_user_dict(dict(cursor.fetchone()))
     conn.close()
     return updated
@@ -1653,14 +1917,22 @@ def get_all_coupons() -> List[dict]:
 
 
 def redeem_coupon(user_id: str, coupon_id: str) -> Tuple[Optional[dict], Optional[str]]:
-    """Redeems a coupon using user's accumulated NanoPoints."""
+    """Redeems a coupon using user's accumulated NanoPoints (persisted in User DB)."""
     mdb = get_mongo_db()
-    if mdb is not None:
+    user_db = get_mongo_user_db()
+    emp_db = get_mongo_employee_db()
+    if mdb is not None and user_db is not None:
         try:
-            user_row = mdb.users.find_one({"user_id": user_id})
+            target_coll = user_db.users
+            user_row = user_db.users.find_one({"user_id": user_id})
+            if not user_row and emp_db is not None:
+                user_row = emp_db.employees.find_one({"user_id": user_id})
+                if user_row:
+                    target_coll = emp_db.employees
             if not user_row:
                 if user_id == "guest_driver":
-                    user_row = _ensure_guest_driver_mongo(mdb)
+                    user_row = _ensure_guest_driver_mongo(user_db)
+                    target_coll = user_db.users
                 else:
                     return None, "User not found."
             coupon = mdb.coupons.find_one({"coupon_id": coupon_id})
@@ -1672,7 +1944,7 @@ def redeem_coupon(user_id: str, coupon_id: str) -> Tuple[Optional[dict], Optiona
                 return None, f"Insufficient points. You need {cost} pts, but have {current_pts} pts."
 
             new_balance = current_pts - cost
-            mdb.users.update_one({"user_id": user_id}, {"$set": {"points_balance": new_balance}})
+            target_coll.update_one({"user_id": user_id}, {"$set": {"points_balance": new_balance}})
 
             redemption_id = f"RDM-{uuid.uuid4().hex[:10].upper()}"
             code_suffix = secrets.token_hex(3).upper()
@@ -1681,7 +1953,7 @@ def redeem_coupon(user_id: str, coupon_id: str) -> Tuple[Optional[dict], Optiona
             now_str = datetime.now().isoformat()
             expiry_str = datetime.fromtimestamp(time.time() + (coupon["expiry_days"] * 86400)).isoformat()
 
-            mdb.user_coupons.insert_one({
+            user_db.user_coupons.insert_one({
                 "redemption_id": redemption_id,
                 "user_id": user_id,
                 "coupon_id": coupon_id,
@@ -1784,9 +2056,10 @@ def redeem_coupon(user_id: str, coupon_id: str) -> Tuple[Optional[dict], Optiona
 def get_user_coupons(user_id: str) -> List[dict]:
     """Returns list of coupons redeemed by a specific user with promo codes."""
     mdb = get_mongo_db()
-    if mdb is not None:
+    user_db = get_mongo_user_db()
+    if mdb is not None and user_db is not None:
         try:
-            user_redemptions = list(mdb.user_coupons.find({"user_id": user_id}, {"_id": 0}).sort("redeemed_at", -1))
+            user_redemptions = list(user_db.user_coupons.find({"user_id": user_id}, {"_id": 0}).sort("redeemed_at", -1))
             coupon_map = {c["coupon_id"]: c for c in mdb.coupons.find({}, {"_id": 0})}
             result = []
             for uc in user_redemptions:
@@ -1838,19 +2111,8 @@ def award_user_points(user_id: str, points: int, reason: str = "") -> int:
 # ── Baseline Seeding ─────────────────────────────────────────────────────────
 
 def seed_baseline_users(cursor: sqlite3.Cursor):
-    """Seed initial administrator and sample driver accounts."""
+    """Seed initial driver account into the SQLite users table."""
     now_str = datetime.now().isoformat()
-    admin_pw, admin_salt = hash_password("admin123")
-    cursor.execute(
-        """
-        INSERT OR IGNORE INTO users (
-            user_id, username, email, password_hash, salt,
-            full_name, role, points_balance, km_driven, anomalies_reported, created_at
-        ) VALUES ('USR-ADMIN-01', 'admin', 'admin@nanonavs.internal', ?, ?, 'Server Platform Admin', 'admin', 9, 120.0, 14, ?)
-        """,
-        (admin_pw, admin_salt, now_str),
-    )
-
     driver_pw, driver_salt = hash_password("driver123")
     cursor.execute(
         """
@@ -1863,25 +2125,51 @@ def seed_baseline_users(cursor: sqlite3.Cursor):
     )
 
 
-def seed_baseline_coupons(cursor: sqlite3.Cursor):
-    """Seed rewards marketplace coupons."""
-    sample_coupons = [
-        ("CUP-FUEL-100", "₹100 Fuel Cashback Voucher", "HPCL / Indian Oil", "Fuel", 5, "₹100 OFF", "Valid on petrol or diesel purchase of ₹500 or more at participating fuel pumps.", "fuel", 30),
-        ("CUP-FASTAG-50", "₹50 FASTag Toll Credit", "NHAI / PayTM FASTag", "Toll", 3, "₹50 FREE", "Instant top-up to your linked vehicle FASTag RFID pass for highway tolling.", "navigation-2", 60),
-        ("CUP-COFFEE-50", "50% Off Highway Brew", "Third Wave Coffee / CCD", "Food", 2, "50% OFF", "Enjoy 50% discount on any espresso or cold brew at participating drive-thrus.", "coffee", 45),
-        ("CUP-WASH-200", "₹200 Off Express Vehicle Spa", "SpeedWash Auto Hub", "Service", 7, "₹200 OFF", "Complete exterior pressure wash, high-density snow foam rinse, and tyre gloss.", "sparkles", 30),
-        ("CUP-TYRE-FREE", "Free Tyre Alignment & Nitrogen", "Apollo / MRF Tyres", "Service", 3, "FREE SERVICE", "Full 4-wheel laser alignment check and nitrogen tire inflation voucher.", "disc", 60),
-    ]
+def seed_baseline_employees(cursor: sqlite3.Cursor):
+    """Seed initial server administrator account into the SQLite employees table."""
+    now_str = datetime.now().isoformat()
+    admin_pw, admin_salt = hash_password("admin123")
+    cursor.execute(
+        """
+        INSERT OR IGNORE INTO employees (
+            user_id, username, email, password_hash, salt,
+            full_name, role, points_balance, km_driven, anomalies_reported, created_at
+        ) VALUES ('USR-ADMIN-01', 'admin', 'admin@nanonavs.internal', ?, ?, 'Server Platform Admin', 'admin', 9, 120.0, 14, ?)
+        """,
+        (admin_pw, admin_salt, now_str),
+    )
 
-    for c in sample_coupons:
+
+def seed_baseline_coupons(cursor: sqlite3.Cursor):
+    """Upsert rewards marketplace coupons with 2x+ calibrated pricing."""
+    for c in CANONICAL_COUPONS:
         cursor.execute(
             """
-            INSERT OR IGNORE INTO coupons (
+            INSERT INTO coupons (
                 coupon_id, title, brand, category, points_cost,
                 discount_val, description, icon, expiry_days
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(coupon_id) DO UPDATE SET
+                title = excluded.title,
+                brand = excluded.brand,
+                category = excluded.category,
+                points_cost = excluded.points_cost,
+                discount_val = excluded.discount_val,
+                description = excluded.description,
+                icon = excluded.icon,
+                expiry_days = excluded.expiry_days
             """,
-            c,
+            (
+                c["coupon_id"],
+                c["title"],
+                c["brand"],
+                c["category"],
+                c["points_cost"],
+                c["discount_val"],
+                c["description"],
+                c["icon"],
+                c["expiry_days"],
+            ),
         )
 
 

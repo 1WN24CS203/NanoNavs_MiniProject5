@@ -67,9 +67,9 @@ In the app, navigate to **Settings** (⚙️ bottom tab):
 - **Welcome Bonus**: +5 NanoPoints upon sign up or continuing as guest.
 - **Driving Contribution**: +1 NanoPoint per kilometer recorded.
 - **Road Hazard Flagging**: +2 NanoPoints per confirmed road defect.
-- **Voucher Store**:
-  - `₹50 Off Coffee / Brew`: **2 pts**
-  - `₹50 FASTag Highway Toll`: **3 pts**
-  - `Free 4-Wheel Tyre Alignment`: **3 pts**
-  - `₹100 Fuel Cashback Voucher`: **5 pts**
-  - `₹200 Full Vehicle Spa Wash`: **7 pts**
+- **Voucher Store (v3.0)**:
+  - `Free 4-Wheel Tyre Alignment`: **200 pts**
+  - `₹50 Off Coffee / Brew`: **240 pts**
+  - `₹50 FASTag Highway Toll`: **300 pts**
+  - `₹100 Fuel Cashback Voucher`: **500 pts**
+  - `₹200 Full Vehicle Spa Wash`: **800 pts**

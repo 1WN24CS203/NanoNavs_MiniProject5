@@ -16,7 +16,7 @@
   <link rel="icon" type="image/jpeg" href="/static/assets/logo-icon.jpg">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
-  <link rel="stylesheet" href="/static/style.css?v=4.6.0">
+  <link rel="stylesheet" href="/static/style.css?v=5.0.0">
   
   <!-- Lucide Vector Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
@@ -63,6 +63,9 @@
             <button type="button" id="btn-toggle-gate-password" class="btn-toggle-password" aria-label="Show password" title="Show password">
               <i data-lucide="eye" style="width: 15px; height: 15px;"></i>
             </button>
+          </div>
+          <div id="gate-password-rules" style="display: none; font-size: 0.72rem; color: var(--foreground-muted); margin-top: 6px; line-height: 1.4;">
+            Password constraints: min 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char (!@#$%), no spaces.
           </div>
         </div>
 
@@ -386,6 +389,6 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/static/app.js?v=4.8.0"></script>
+  <script src="/static/app.js?v=5.0.0"></script>
 </body>
 </html>

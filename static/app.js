@@ -123,10 +123,14 @@ async function initConsoleAuth() {
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.user) {
+        const role = (data.user && data.user.role ? String(data.user.role).toLowerCase() : '');
+        if (data.user && (role === 'admin' || role === 'staff' || role === 'employee')) {
           setConsoleSession(data.user);
           return;
         }
+        // Reject driver tokens from entering the server employee console
+        localStorage.removeItem('nanonavs_token');
+        consoleState.token = null;
       } else if (res.status === 401 || res.status === 403) {
         localStorage.removeItem('nanonavs_token');
         consoleState.token = null;
@@ -179,6 +183,17 @@ function setupGateEventListeners() {
   const nameWrap = document.getElementById('gate-name-wrap');
   const submitBtn = document.getElementById('btn-gate-submit');
   const errBox = document.getElementById('gate-error');
+  const pwdRulesEl = document.getElementById('gate-password-rules');
+
+  function validatePasswordClient(pwd) {
+    if (!pwd || pwd.length < 8) return 'Password must be at least 8 characters long.';
+    if (/\s/.test(pwd)) return 'Password must not contain spaces.';
+    if (!/[A-Z]/.test(pwd)) return 'Password must contain at least one uppercase letter.';
+    if (!/[a-z]/.test(pwd)) return 'Password must contain at least one lowercase letter.';
+    if (!/[0-9]/.test(pwd)) return 'Password must contain at least one number.';
+    if (!/[^A-Za-z0-9\s]/.test(pwd)) return 'Password must contain at least one special character (e.g. ! @ # $ %).';
+    return null;
+  }
 
   loginTab.addEventListener('click', (e) => {
     e.preventDefault();
@@ -186,6 +201,7 @@ function setupGateEventListeners() {
     loginTab.classList.add('active');
     signupTab.classList.remove('active');
     nameWrap.style.display = 'none';
+    if (pwdRulesEl) pwdRulesEl.style.display = 'none';
     if (errBox) errBox.style.display = 'none';
     submitBtn.innerText = 'Enter Platform Console';
   });
@@ -196,6 +212,7 @@ function setupGateEventListeners() {
     signupTab.classList.add('active');
     loginTab.classList.remove('active');
     nameWrap.style.display = 'block';
+    if (pwdRulesEl) pwdRulesEl.style.display = 'block';
     if (errBox) errBox.style.display = 'none';
     submitBtn.innerText = 'Create Console Account';
   });
@@ -222,6 +239,7 @@ function setupGateEventListeners() {
       loginTab.classList.add('active');
       signupTab.classList.remove('active');
       nameWrap.style.display = 'none';
+      if (pwdRulesEl) pwdRulesEl.style.display = 'none';
       document.getElementById('gate-identity').value = 'admin';
       document.getElementById('gate-password').value = 'admin123';
       const formEl = document.getElementById('console-auth-form');
@@ -241,6 +259,12 @@ function setupGateEventListeners() {
 
     try {
       if (isSignup) {
+        const pwdErr = validatePasswordClient(password);
+        if (pwdErr) {
+          errBox.innerText = pwdErr;
+          errBox.style.display = 'block';
+          return;
+        }
         const fullName = document.getElementById('gate-fullname').value.trim();
         const res = await fetch('/api/auth/signup', {
           method: 'POST',
@@ -268,7 +292,8 @@ function setupGateEventListeners() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             username_or_email: identity,
-            password: password
+            password: password,
+            portal: 'employee'
           })
         });
         const data = await res.json();
@@ -550,7 +575,12 @@ async function fetchDbEngineStatus() {
       const data = await res.json();
       consoleState.dbEngine = data.engine || 'SQL (SQLite)';
       const engineEl = document.getElementById('db-engine-text');
-      if (engineEl) engineEl.innerText = `DB: ${consoleState.dbEngine}`;
+      if (engineEl) {
+        engineEl.innerText = `DB: ${consoleState.dbEngine}`;
+        if (data.employee_database && data.user_database) {
+          engineEl.title = `Same Cluster — Employees DB: ${data.employee_database} | Users DB: ${data.user_database} | Telemetry DB: ${data.database}`;
+        }
+      }
     }
   } catch (err) {
     console.warn('DB status error:', err);

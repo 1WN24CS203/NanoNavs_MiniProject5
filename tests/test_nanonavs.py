@@ -727,11 +727,21 @@ class TestAuthenticationAndSecurity:
 
     def test_signup_login_lifecycle(self):
         unique_user = f"pilot_{os.getpid()}_{int(time.time())}"
+        # 0. Reject weak passwords violating constraints
+        weak_resp = self.client.post("/api/auth/signup", json={
+            "username": f"{unique_user}_weak",
+            "email": f"{unique_user}_weak@nanonavs.org",
+            "password": "weak",
+            "full_name": "Weak Pass Driver",
+            "role": "driver"
+        })
+        assert weak_resp.status_code == 400
+
         # 1. Signup
         signup_resp = self.client.post("/api/auth/signup", json={
             "username": unique_user,
             "email": f"{unique_user}@nanonavs.org",
-            "password": "secure_password_99",
+            "password": "SecurePass@99",
             "full_name": "Test Pilot Driver",
             "role": "driver"
         })
@@ -749,7 +759,7 @@ class TestAuthenticationAndSecurity:
         # 3. Login with credentials
         login_resp = self.client.post("/api/auth/login", json={
             "username_or_email": unique_user,
-            "password": "secure_password_99"
+            "password": "SecurePass@99"
         })
         assert login_resp.status_code == 200
         assert "token" in login_resp.json()
@@ -764,6 +774,54 @@ class TestAuthenticationAndSecurity:
         # 5. Reject unauthenticated access to /api/auth/me
         unauth_resp = self.client.get("/api/auth/me")
         assert unauth_resp.status_code == 401
+
+        # 6. Verify separated User DB vs Server Employee DB in the same cluster
+        db_stat = self.client.get("/api/system/db-status")
+        assert db_stat.status_code == 200
+        stat_data = db_stat.json()
+        assert stat_data.get("same_cluster") is True
+        assert "user_database" in stat_data and "employee_database" in stat_data
+        assert stat_data["user_database"] != stat_data["employee_database"]
+
+        emp_user = f"emp_{os.getpid()}_{int(time.time())}"
+        emp_signup = self.client.post("/api/auth/signup", json={
+            "username": emp_user,
+            "email": f"{emp_user}@nanonavs.internal",
+            "password": "EmpSecure@99",
+            "full_name": "Ops Console Employee",
+            "role": "staff"
+        })
+        assert emp_signup.status_code == 200
+        assert emp_signup.json().get("db_scope") == "employee"
+        assert emp_signup.json()["user"]["user_id"].startswith("EMP-")
+        emp_tok = emp_signup.json()["token"]
+
+        # Driver cannot sign into employee portal, employee cannot sign into driver portal
+        driver_to_emp = self.client.post("/api/auth/login", json={
+            "username_or_email": unique_user,
+            "password": "SecurePass@99",
+            "portal": "employee"
+        })
+        assert driver_to_emp.status_code == 401
+
+        emp_to_driver = self.client.post("/api/auth/login", json={
+            "username_or_email": emp_user,
+            "password": "EmpSecure@99",
+            "portal": "driver"
+        })
+        assert emp_to_driver.status_code == 401
+
+        emp_login = self.client.post("/api/auth/login", json={
+            "username_or_email": emp_user,
+            "password": "EmpSecure@99",
+            "portal": "employee"
+        })
+        assert emp_login.status_code == 200
+        assert emp_login.json().get("db_scope") == "employee"
+
+        emp_me = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {emp_tok}"})
+        assert emp_me.status_code == 200
+        assert emp_me.json()["user"]["username"] == emp_user
 
 
 class TestRewardsAndCouponsMarketplace:
@@ -787,7 +845,7 @@ class TestRewardsAndCouponsMarketplace:
         signup_resp = self.client.post("/api/auth/signup", json={
             "username": driver_id,
             "email": f"{driver_id}@fuel.org",
-            "password": "shopper_pass",
+            "password": "ShopperPass@1",
             "full_name": "Loyal Road Contributor",
         })
         token = signup_resp.json()["token"]
@@ -818,20 +876,20 @@ class TestRewardsAndCouponsMarketplace:
         assert my_vouchers[0]["promo_code"] == red_data["redemption"]["promo_code"]
 
     def test_single_digit_rewards_and_expo_portal(self):
-        # 1. Verify marketplace coupons have realistic pricing (15-100 pts)
+        # 1. Verify marketplace coupons have 2x+ pricing (200-800 pts)
         cat_resp = self.client.get("/api/rewards/coupons")
         assert cat_resp.status_code == 200
         coupons = cat_resp.json()["coupons"]
         assert len(coupons) >= 5
         for c in coupons:
-            assert 15 <= c["points_cost"] <= 100, f"Coupon {c['coupon_id']} cost {c['points_cost']} is not realistic marketplace pricing!"
+            assert 200 <= c["points_cost"] <= 800, f"Coupon {c['coupon_id']} cost {c['points_cost']} is outside expected 200-800 pts tier!"
 
         # 2. Verify new user signup receives single-digit welcome balance (5 pts)
         new_driver_id = f"single_digit_{int(time.time() * 1000) % 100000}"
         signup_resp = self.client.post("/api/auth/signup", json={
             "username": new_driver_id,
             "email": f"{new_driver_id}@test.com",
-            "password": "pass",
+            "password": "SingleDigit@1",
             "full_name": "Single Digit Driver"
         })
         assert signup_resp.status_code == 200

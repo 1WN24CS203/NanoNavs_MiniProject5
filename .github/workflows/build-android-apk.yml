@@ -51,7 +51,27 @@ jobs:
         working-directory: nanonavs-mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace -PreactNativeArchitectures=arm64-v8a,armeabi-v7a -Pandroid.enablePngCrunchInReleaseBuilds=false
+          set -o pipefail
+          ./gradlew assembleRelease --no-daemon --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m" \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
+            -Pandroid.enablePngCrunchInReleaseBuilds=false 2>&1 | tee ../../gradle-build.log
+
+      - name: Publish Gradle Failure Summary
+        if: failure()
+        run: |
+          echo "### Gradle Build Failure Tail" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 120 gradle-build.log >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Gradle Debug Log on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: gradle-build.log
+          if-no-files-found: ignore
 
       - name: Prepare APK binary
         run: |

@@ -527,14 +527,22 @@
       .then(st => {
         const desc = document.getElementById('apk-status-desc');
         const dlBtn = document.getElementById('btn-download-apk');
-        if (st.has_local_apk) {
+        if (st.apk_ready) {
           apkDownloadUrl = `${host}/download/apk`;
-          if (desc) desc.innerText = `Ready: NanoNavs-Driver.apk (${st.local_size_mb} MB) hosted on this server. Tap Download to install.`;
-          if (dlBtn) dlBtn.href = '/download/apk';
+          const sizeTxt = st.local_size_mb ? ` (${st.local_size_mb} MB)` : '';
+          if (desc) desc.innerText = `Ready: NanoNavs-Driver.apk${sizeTxt} is ready for direct Android download & installation.`;
+          if (dlBtn) {
+            dlBtn.href = '/download/apk';
+            dlBtn.querySelector('span').innerText = 'Download Android APK';
+          }
         } else {
-          apkDownloadUrl = st.download_url || `${host}/download/apk`;
-          if (desc) desc.innerText = 'Hosted APK redirects to latest GitHub Release (.apk). Run the CI APK Builder or local build-apk.ps1 to generate it.';
-          if (dlBtn) dlBtn.href = apkDownloadUrl;
+          apkDownloadUrl = st.github_actions_url || st.download_url;
+          if (desc) desc.innerText = 'APK release is currently building on GitHub Actions (~4 mins after push). Tap below to open the live build status or use Expo Go (exp://).';
+          if (dlBtn) {
+            dlBtn.href = apkDownloadUrl;
+            dlBtn.target = '_blank';
+            dlBtn.querySelector('span').innerText = 'Check APK Build Status';
+          }
         }
         if (tabAndroidBtn.classList.contains('active')) switchPlatform('android');
       })

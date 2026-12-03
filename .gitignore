@@ -7,3 +7,5 @@ node_modules/
 .expo/
 dist/
 nanonavs.db
+nanonavs-mobile/android/
+static/downloads/*.apk

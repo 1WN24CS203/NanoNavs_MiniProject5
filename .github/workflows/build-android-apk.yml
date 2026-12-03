@@ -29,8 +29,14 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure pre-installed Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          echo "Found sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0" "ndk;26.1.10909125"
 
       - name: Install mobile dependencies
         working-directory: nanonavs-mobile
@@ -49,7 +55,11 @@ jobs:
       - name: Prepare APK binary
         run: |
           mkdir -p dist-apk
-          cp nanonavs-mobile/android/app/build/outputs/apk/release/app-release.apk dist-apk/NanoNavs-Driver.apk
+          APK_SRC="nanonavs-mobile/android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            APK_SRC=$(find nanonavs-mobile/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          fi
+          cp "$APK_SRC" dist-apk/NanoNavs-Driver.apk
           ls -lh dist-apk/NanoNavs-Driver.apk
 
       - name: Upload APK Artifact

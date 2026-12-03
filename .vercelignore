@@ -1,0 +1,12 @@
+.env
+,env
+*.db
+*.pptx
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+tools/
+template/
+nanonavs-mobile/node_modules/
+nanonavs-mobile/.expo/

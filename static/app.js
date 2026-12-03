@@ -355,7 +355,8 @@ function setupGateEventListeners() {
 const BASEMAP_PRESETS = {
   google_roadmap: {
     name: 'Google Maps (Roads)',
-    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}',
+    lyrs: 'm',
     subdomains: ['0', '1', '2', '3'],
     maxZoom: 21,
     maxNativeZoom: 18,
@@ -364,7 +365,8 @@ const BASEMAP_PRESETS = {
   },
   google_hybrid: {
     name: 'Google Maps (Satellite)',
-    url: 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}',
+    lyrs: 'y',
     subdomains: ['0', '1', '2', '3'],
     maxZoom: 21,
     maxNativeZoom: 18,
@@ -373,7 +375,8 @@ const BASEMAP_PRESETS = {
   },
   google_night: {
     name: 'Google Maps (Night)',
-    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}',
+    lyrs: 'm',
     subdomains: ['0', '1', '2', '3'],
     maxZoom: 21,
     maxNativeZoom: 18,
@@ -397,12 +400,29 @@ function createBasemapLayer(presetKey) {
     attribution: preset.attribution,
     subdomains: preset.subdomains || [],
     maxZoom: preset.maxZoom,
-    maxNativeZoom: preset.maxNativeZoom
+    maxNativeZoom: preset.maxNativeZoom,
+    referrerPolicy: 'no-referrer',
+    crossOrigin: false
   });
 
   layer.on('tileerror', function(error) {
-    if (error && error.tile && error.coords) {
-      error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
+    const tile = error && error.tile;
+    const c = error && error.coords;
+    if (!tile || !c) return;
+    const attempt = (tile._retryAttempt || 0) + 1;
+    tile._retryAttempt = attempt;
+    const lyrs = preset.lyrs || 'm';
+    const googleMirrors = [
+      `https://mts0.google.com/vt/lyrs=${lyrs}&hl=en&x=${c.x}&y=${c.y}&z=${c.z}`,
+      `https://mts1.google.com/vt/lyrs=${lyrs}&hl=en&x=${c.x}&y=${c.y}&z=${c.z}`
+    ];
+    if (preset.lyrs && attempt <= googleMirrors.length) {
+      tile.referrerPolicy = 'no-referrer';
+      tile.src = googleMirrors[attempt - 1];
+      return;
+    }
+    if (attempt === googleMirrors.length + 1) {
+      tile.src = `https://tile.openstreetmap.org/${c.z}/${c.x}/${c.y}.png`;
     }
   });
 
@@ -734,7 +754,8 @@ function renderDockDefectList() {
   }
 
   container.innerHTML = list.map((a) => {
-    const typeLabel = (a.anomaly_type || 'pothole').replace('_', ' ').toUpperCase();
+    const isHump = a.anomaly_type === 'speed_bump';
+    const typeLabel = isHump ? 'SPEED HUMP' : (a.anomaly_type || 'pothole').replace('_', ' ').toUpperCase();
     const sev = a.severity || 'moderate';
     const passes = a.verified_count || 1;
     const conf = Math.round((a.confidence || 0.8) * 100);
@@ -743,6 +764,9 @@ function renderDockDefectList() {
     const address = a.address || `${a.latitude.toFixed(5)}, ${a.longitude.toFixed(5)}`;
     const coordStr = `${a.latitude.toFixed(5)}° N, ${a.longitude.toFixed(5)}° E`;
     const isVerified = a.status === 'verified';
+    const categoryBadge = isHump
+      ? `<span class="verify-state-badge" style="background:rgba(6,182,212,0.16);border:1px solid rgba(6,182,212,0.4);color:#22d3ee;">HUMP</span>`
+      : `<span class="severity-badge ${sev}">${sev.toUpperCase()}</span>`;
     const statusBadge = isVerified
       ? `<span class="verify-state-badge verified">VERIFIED</span>`
       : `<span class="verify-state-badge auto-flagged">AUTO-FLAGGED</span>`;
@@ -753,7 +777,7 @@ function renderDockDefectList() {
     return `
       <div class="dock-defect-item ${consoleState.selectedAnomalyId === a.anomaly_id ? 'selected' : ''}" onclick="selectDefectFromDock('${a.anomaly_id}')">
         <div class="dock-defect-top">
-          <span class="severity-badge ${sev}">${sev.toUpperCase()}</span>
+          ${categoryBadge}
           <span class="dock-defect-type">${typeLabel}</span>
           ${statusBadge}
           <span class="dock-passes-badge">${passes} PASSES</span>

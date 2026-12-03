@@ -70,6 +70,7 @@ class AnomalyDetector:
         enable_handling_guard: bool = True,
         min_speed_kmh: float = 15.0,
         warmup_frames: int = 0,
+        min_cooldown_sec: float = 0.0,
     ):
         """
         Args:
@@ -79,6 +80,7 @@ class AnomalyDetector:
             enable_handling_guard: Whether to reject false spikes from phone movements.
             min_speed_kmh: Minimum vehicle speed required for valid road events (default 15 km/h).
             warmup_frames: Initial settling frames ignored on live trip start (prevents tap/mount spikes).
+            min_cooldown_sec: Minimum seconds between emitted events (prevents rough-road event flooding).
         """
         self.window_size = window_size
         self.min_confidence = min_confidence
@@ -86,9 +88,12 @@ class AnomalyDetector:
         self.enable_handling_guard = enable_handling_guard
         self.min_speed_kmh = min_speed_kmh
         self.warmup_frames = warmup_frames
+        self.min_cooldown_sec = min_cooldown_sec
         self._frames_seen = 0
         self._window: List[SensorFrame] = []
         self._detections: List[DetectedAnomaly] = []
+        self._baseline_history: List[float] = []
+        self._last_detection_ts: float = 0.0
         self._cooldown_frames = 0
         self._gravity_est_z = None
 
@@ -106,9 +111,23 @@ class AnomalyDetector:
         if len(self._window) > self.window_size:
             self._window.pop(0)
 
+        # Update rolling vehicle/suspension vibration baseline on calm samples
+        if frame.accelerometer:
+            az_dev = abs(frame.accelerometer.z - 1.0)
+            calm_mag = max(az_dev, 0.72 * math.sqrt(frame.accelerometer.x ** 2 + frame.accelerometer.y ** 2 + az_dev ** 2))
+            if calm_mag < 0.26:
+                self._baseline_history.append(calm_mag)
+                if len(self._baseline_history) > 30:
+                    self._baseline_history.pop(0)
+
         # Startup calibration warmup prevents false flags when user taps Start Trip or mounts phone
         if self._frames_seen <= self.warmup_frames:
             return None
+
+        # Time cooldown prevents flooding DB with duplicate events on rough patches
+        if self.min_cooldown_sec > 0 and self._last_detection_ts > 0:
+            if (frame.timestamp - self._last_detection_ts) < self.min_cooldown_sec:
+                return None
 
         # Cooldown prevents double-triggering on the same physical event
         if self._cooldown_frames > 0:
@@ -121,6 +140,7 @@ class AnomalyDetector:
         detection = self._analyse_window(frame)
         if detection and detection.confidence >= self.min_confidence:
             self._detections.append(detection)
+            self._last_detection_ts = frame.timestamp
             self._cooldown_frames = 2  # Skip next 2 frames
             return detection
 
@@ -139,6 +159,8 @@ class AnomalyDetector:
         """Clear the detector state for a new route."""
         self._window.clear()
         self._detections.clear()
+        self._baseline_history.clear()
+        self._last_detection_ts = 0.0
         self._cooldown_frames = 0
         self._frames_seen = 0
         self._gravity_est_z = None
@@ -195,6 +217,22 @@ class AnomalyDetector:
         dyn_3d = math.sqrt((accel.x ** 2) + (accel.y ** 2) + (dyn_z ** 2))
         v_mag = max(dyn_z, 0.72 * dyn_3d)
 
+        # Vehicle vibration & shock-absorber self-calibration
+        ambient_vib = 0.07
+        if len(self._baseline_history) >= 5:
+            ambient_vib = min(0.24, max(0.05, statistics.median(self._baseline_history)))
+        if ambient_vib > 0.11:
+            # Stiff/noisy suspension (e.g., auto/bike/heavy truck idle): damp chatter & raise noise floor
+            suspension_gain = max(0.78, 1.0 - (ambient_vib - 0.10) * 1.4)
+            dynamic_noise_floor = max(THRESHOLD_NOISE_FLOOR_G, ambient_vib * 2.4)
+        else:
+            # Well-damped vehicle (bus/sedan shock absorbers): gently compensate attenuation
+            suspension_gain = min(1.18, 1.0 + max(0.0, 0.08 - ambient_vib) * 2.2)
+            dynamic_noise_floor = THRESHOLD_NOISE_FLOOR_G
+
+        if v_mag < dynamic_noise_floor:
+            return None
+
         # Compute window statistics for baseline comparison
         window_z_values = [f.accelerometer.z for f in self._window]
         baseline_std = statistics.stdev(window_z_values) if len(window_z_values) > 1 else 0.0
@@ -207,18 +245,27 @@ class AnomalyDetector:
                 1.0 + (current_frame.vehicle_speed_kmh - 30) * SPEED_AMPLIFICATION_FACTOR,
             )
 
-        adjusted_v_mag = v_mag * speed_factor
+        adjusted_v_mag = v_mag * speed_factor * suspension_gain
 
-        # ── Primary classification candidate via accelerometer ───────────────
+        # Do not prematurely tag an actively rising ramp as a minor crack/depression;
+        # wait 1 frame so broad speed humps or deep potholes reach their peak waveform first.
+        if (
+            adjusted_v_mag < THRESHOLD_POTHOLE_G
+            and len(self._window) >= 2
+            and abs(self._window[-2].accelerometer.z - 1.0) >= 0.10
+            and abs(self._window[-1].accelerometer.z - 1.0) > abs(self._window[-2].accelerometer.z - 1.0) + 0.05
+        ):
+            return None
+
+        # ── Waveform-first classification: Hump (speed bump) vs Pothole/Defect ──
         anomaly_type = AnomalyType.UNKNOWN
 
-        if adjusted_v_mag >= THRESHOLD_POTHOLE_G:
+        if adjusted_v_mag >= THRESHOLD_SPEED_BUMP_G and self._is_hump_waveform(current_frame, adjusted_v_mag):
+            anomaly_type = AnomalyType.SPEED_BUMP
+        elif adjusted_v_mag >= THRESHOLD_POTHOLE_G:
             anomaly_type = AnomalyType.POTHOLE
         elif adjusted_v_mag >= THRESHOLD_SPEED_BUMP_G:
-            if self._is_symmetric_bump():
-                anomaly_type = AnomalyType.SPEED_BUMP
-            else:
-                anomaly_type = AnomalyType.SURFACE_DEPRESSION
+            anomaly_type = AnomalyType.SURFACE_DEPRESSION
         elif adjusted_v_mag >= THRESHOLD_CRACK_G:
             anomaly_type = AnomalyType.CRACK
         else:
@@ -367,6 +414,27 @@ class AnomalyDetector:
         ) if len(second_half) > 1 else True
 
         return rising and falling
+
+    def _is_hump_waveform(self, current_frame: SensorFrame, adjusted_v_mag: float) -> bool:
+        """
+        Differentiates intentional road humps (speed bumps) from sharp potholes:
+        - Humps sustain positive upward heave across >=2-3 frames with no sharp negative wheel drop
+          and without loud high-frequency impact crunch.
+        - Potholes produce single-frame sharp impulses, negative downward drops, or loud impacts.
+        """
+        if len(self._window) < 3 or adjusted_v_mag >= 1.15:
+            return False
+        devs = [f.accelerometer.z - 1.0 for f in self._window]
+        elevated_pos = sum(1 for d in devs if d >= 0.12)
+        has_neg_drop = min(devs) <= -0.22
+        is_crunch = bool(
+            current_frame.acoustic
+            and current_frame.acoustic.decibel_level >= 80.0
+            and current_frame.acoustic.dominant_frequency_hz >= 90.0
+        )
+        if has_neg_drop or is_crunch:
+            return False
+        return (self._is_symmetric_bump() and elevated_pos >= 2) or elevated_pos >= 3
 
     def _acoustic_classification(
         self, acoustic: AcousticReading, primary_type: AnomalyType

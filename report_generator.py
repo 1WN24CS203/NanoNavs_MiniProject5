@@ -95,8 +95,12 @@ class ReportGenerator:
             SeverityLevel.CRITICAL: 10.0,
         }
 
+        # Intentional road humps (speed_bump) cause minor ride-comfort deduction (0.65x)
+        # compared to structural broken-road defects (1.0x).
         total_penalty = sum(
-            severity_weights.get(a.severity, 1.5) * a.confidence
+            severity_weights.get(a.severity, 1.5)
+            * (0.65 if a.anomaly_type == AnomalyType.SPEED_BUMP else 1.0)
+            * a.confidence
             for a in anomalies
         )
 
@@ -136,6 +140,9 @@ class ReportGenerator:
         # Most dangerous anomaly
         worst = max(anomalies, key=lambda a: a.peak_vertical_g)
 
+        humps_count = type_counts.get(AnomalyType.SPEED_BUMP.value, 0)
+        defects_count = len(anomalies) - humps_count
+
         # Build summary text
         lines = [
             f"═══ NanoNavs Incident Report ═══",
@@ -146,7 +153,9 @@ class ReportGenerator:
             f"Frames Analysed: {report.total_frames_analysed}",
             f"",
             f"── Detection Summary ──",
-            f"Total Anomalies: {len(anomalies)}",
+            f"Road Defects (Anomalies): {defects_count}",
+            f"Speed Humps (Infrastructure): {humps_count}",
+            f"Total Events: {len(anomalies)}",
             f"Road Quality Score: {report.road_quality_score}/100",
             f"",
             f"By Type:",

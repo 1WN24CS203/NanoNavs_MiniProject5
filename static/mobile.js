@@ -45,11 +45,7 @@ const mobileState = {
   oscCanvas: null,
   oscCtx: null,
   vibrationHistory: new Array(60).fill(1.0),
-  
-  // Simulation fallback
-  simTimer: null,
-  simIndex: 0,
-  
+
   // Maps
   miniMap: null,
   fullMap: null,
@@ -212,7 +208,8 @@ function initNavigationTabs() {
 const MOBILE_BASEMAPS = {
   google_roadmap: {
     name: 'Google Maps (Roads)',
-    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}',
+    lyrs: 'm',
     subdomains: ['0', '1', '2', '3'],
     maxZoom: 21,
     maxNativeZoom: 18,
@@ -221,7 +218,8 @@ const MOBILE_BASEMAPS = {
   },
   google_hybrid: {
     name: 'Google Maps (Satellite)',
-    url: 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}',
+    lyrs: 'y',
     subdomains: ['0', '1', '2', '3'],
     maxZoom: 21,
     maxNativeZoom: 18,
@@ -230,7 +228,8 @@ const MOBILE_BASEMAPS = {
   },
   google_night: {
     name: 'Google Maps (Night)',
-    url: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}',
+    lyrs: 'm',
     subdomains: ['0', '1', '2', '3'],
     maxZoom: 21,
     maxNativeZoom: 18,
@@ -254,11 +253,30 @@ function createMobileTileLayer(presetKey) {
     attribution: cfg.attribution,
     subdomains: cfg.subdomains,
     maxZoom: cfg.maxZoom,
-    maxNativeZoom: cfg.maxNativeZoom
+    maxNativeZoom: cfg.maxNativeZoom,
+    referrerPolicy: 'no-referrer',
+    crossOrigin: false
   });
   layer.on('tileerror', function(error) {
-    if (error && error.tile && error.coords) {
-      error.tile.src = `https://tile.openstreetmap.org/${error.coords.z}/${error.coords.x}/${error.coords.y}.png`;
+    const tile = error && error.tile;
+    const c = error && error.coords;
+    if (!tile || !c) return;
+    const attempt = (tile._retryAttempt || 0) + 1;
+    tile._retryAttempt = attempt;
+    const lyrs = cfg.lyrs || 'm';
+    // Retry alternate Google tile mirrors on mobile carriers before falling back to OSM
+    const googleMirrors = [
+      `https://mts0.google.com/vt/lyrs=${lyrs}&hl=en&x=${c.x}&y=${c.y}&z=${c.z}`,
+      `https://mts1.google.com/vt/lyrs=${lyrs}&hl=en&x=${c.x}&y=${c.y}&z=${c.z}`,
+      `https://mt${(c.x + c.y + attempt) % 4}.google.com/vt/lyrs=${lyrs}&x=${c.x}&y=${c.y}&z=${c.z}`
+    ];
+    if (cfg.lyrs && attempt <= googleMirrors.length) {
+      tile.referrerPolicy = 'no-referrer';
+      tile.src = googleMirrors[attempt - 1];
+      return;
+    }
+    if (attempt === googleMirrors.length + 1) {
+      tile.src = `https://tile.openstreetmap.org/${c.z}/${c.x}/${c.y}.png`;
     }
   });
   return layer;
@@ -662,7 +680,6 @@ function stopHardwareSensors() {
     mobileState.geoWatchId = null;
   }
   stopAcousticMicrophone();
-  stopSimDrive();
 }
 
 function onDeviceMotion(e) {
@@ -909,19 +926,23 @@ function handleServerAnomaly(anomaly) {
   // HARD GATE: Prevent stationary false triggers (e.g. in bedroom, parked, or crawling)
   if (mobileState.currentSpeed < 15.0) return;
 
-  mobileState.anomaliesDetected++;
   mobileState.lastAutoFlagTime = Date.now();
-  mobileState.detectedAnomaliesList.push(anomaly);
+  const isHump = anomaly.anomaly_type === 'speed_bump';
+  if (!isHump) {
+    mobileState.anomaliesDetected++;
+    mobileState.detectedAnomaliesList.push(anomaly);
+  }
 
-  // Calibrated ASTM D6433 logarithmic decay normalized by distance driven
+  // Calibrated ASTM D6433 logarithmic decay normalized by distance driven (humps do not penalize score)
   const totalSeverityPoints = mobileState.detectedAnomaliesList.reduce((acc, a) => {
+    if (a.anomaly_type === 'speed_bump') return acc;
     const sev = a.severity || 'moderate';
     const weight = sev === 'critical' ? 3.5 : (sev === 'high' ? 2.0 : 1.0);
     return acc + weight;
   }, 0);
 
   // Normalize by audited distance so short drives or isolated bumps don't collapse rating
-  const distanceKm = Math.max(1.0, mobileState.tripDistanceKm || (mobileState.simIndex > 0 ? (mobileState.simIndex * 0.05) : 1.0));
+  const distanceKm = Math.max(1.0, mobileState.tripDistanceKm || 1.0);
   const defectDensity = totalSeverityPoints / distanceKm;
 
   // Rating smoothly degrades based on density, calibrated for Indian roads (minimum 55 on city drives)
@@ -936,9 +957,13 @@ function handleServerAnomaly(anomaly) {
   else scoreEl.className = 'hw-value quality-poor';
 
   // Haptic & chime alert + refresh live hazards
-  if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
-  const aStatus = anomaly.status === 'verified' ? 'Employee Verified' : 'Auto-Flagged • Pending Employee Review';
-  showMobileToast(`${(anomaly.anomaly_type || 'hazard').replace('_', ' ').toUpperCase()} (${aStatus})`);
+  if (navigator.vibrate) navigator.vibrate(isHump ? [120] : [200, 80, 200]);
+  if (isHump) {
+    showMobileToast('SPEED HUMP Detected (Road Feature)');
+  } else {
+    const aStatus = anomaly.status === 'verified' ? 'Employee Verified' : 'Auto-Flagged • Pending Employee Review';
+    showMobileToast(`${(anomaly.anomaly_type || 'hazard').replace('_', ' ').toUpperCase()} (${aStatus})`);
+  }
   fetchUniversalHazards();
 }
 
@@ -1044,7 +1069,7 @@ async function loadRewardsMarketplace() {
   const container = document.getElementById('rewards-store-view');
   container.innerHTML = `
     <div class="loading-state" style="padding: 24px 8px; text-align: center;">
-      <img src="/static/assets/loading-graphic.png" class="nanonavs-loading-spinner" alt="Loading vouchers...">
+      <div class="nanonavs-loading-spinner" aria-label="Loading vouchers"></div>
       <p style="font-size: 0.74rem; color: var(--foreground-muted); margin-top: 8px;">
         Loading Reward Vouchers from Central Cloud...
       </p>
@@ -1552,31 +1577,39 @@ function initWorker() {
 async function fetchUniversalHazards() {
   if (!mobileState.anomalyMarkersGroup) return;
   try {
-    const res = await fetch(`/api/anomalies?status=active&limit=500&_t=${Date.now()}`, { cache: 'no-store' });
+    let bboxParams = '';
+    if (mobileState.fullMap && typeof mobileState.fullMap.getBounds === 'function') {
+      const b = mobileState.fullMap.getBounds().pad(0.35);
+      bboxParams = `&min_lat=${b.getSouth().toFixed(5)}&max_lat=${b.getNorth().toFixed(5)}&min_lon=${b.getWest().toFixed(5)}&max_lon=${b.getEast().toFixed(5)}`;
+    }
+    const res = await fetch(`/api/anomalies?status=active&limit=150${bboxParams}&_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json();
     mobileState.anomalyMarkersGroup.clearLayers();
 
     const colorMap = {
       pothole: '#ef4444',
-      speed_bump: '#f59e0b',
+      speed_bump: '#06b6d4',
       crack: '#3b82f6',
       surface_depression: '#8b5cf6',
       debris: '#ec4899'
     };
 
     (data.anomalies || []).filter((a) => a.status !== 'resolved').forEach((a) => {
+      const isHump = a.anomaly_type === 'speed_bump';
       const color = colorMap[a.anomaly_type] || '#ef4444';
       const marker = L.circleMarker([a.latitude, a.longitude], {
-        radius: 6,
+        radius: isHump ? 7 : 6,
         color: color,
         fillColor: color,
-        fillOpacity: 0.8,
-        weight: 1.5
+        fillOpacity: isHump ? 0.45 : 0.8,
+        weight: isHump ? 2.5 : 1.5,
+        dashArray: isHump ? '3 3' : null
       });
       const stateBadge = a.status === 'verified'
         ? `<span style="color:#10b981;font-weight:700;">VERIFIED (${a.verified_by || 'Employee'})</span>`
         : `<span style="color:#f59e0b;font-weight:700;">AUTO-FLAGGED (Pending Employee Review)</span>`;
-      marker.bindPopup(`<strong>${a.anomaly_type.toUpperCase()}</strong><br>${stateBadge}<br>Impact: ${(a.peak_vertical_g || 0).toFixed(2)}g<br>Speed: ${Math.round(a.vehicle_speed_kmh || 0)} km/h<br>Passes: ${a.verified_count || 1}`);
+      const titleLabel = isHump ? 'SPEED HUMP (ROAD FEATURE)' : a.anomaly_type.toUpperCase();
+      marker.bindPopup(`<strong>${titleLabel}</strong><br>${stateBadge}<br>Impact: ${(a.peak_vertical_g || 0).toFixed(2)}g<br>Speed: ${Math.round(a.vehicle_speed_kmh || 0)} km/h<br>Devices/Passes: ${a.verified_count || 1}`);
       marker.addTo(mobileState.anomalyMarkersGroup);
     });
   } catch (e) {
@@ -1594,7 +1627,7 @@ function registerServiceWorker() {
       refreshing = true;
       window.location.reload();
     });
-    navigator.serviceWorker.register('/sw.js?v=5.2.0')
+    navigator.serviceWorker.register('/sw.js?v=5.3.0')
       .then((reg) => {
         reg.update();
         reg.addEventListener('updatefound', () => {
@@ -1602,7 +1635,7 @@ function registerServiceWorker() {
           if (newWorker) {
             newWorker.addEventListener('statechange', () => {
               if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                showMobileToast('New update v5.2 detected, applying...');
+                showMobileToast('New update v5.3 detected, applying...');
                 setTimeout(() => window.location.reload(true), 1000);
               }
             });
@@ -1610,13 +1643,6 @@ function registerServiceWorker() {
         });
       })
       .catch(() => {});
-  }
-}
-
-function stopSimDrive() {
-  if (mobileState.simTimer) {
-    clearInterval(mobileState.simTimer);
-    mobileState.simTimer = null;
   }
 }
 

@@ -676,6 +676,76 @@ class TestUniversalDatabase:
         assert stats["total_anomalies"] > 0
         assert stats["total_trips"] > 0
 
+    def test_hump_vs_pothole_and_cross_device_averaging(self):
+        import database
+        # 1. Sustained positive road hump > 0.45g must classify as SPEED_BUMP and preserve higher PCI than a pothole
+        detector = AnomalyDetector(min_confidence=0.3)
+        hump_vals = [1.0, 1.0, 1.12, 1.38, 1.56, 1.48, 1.18, 1.0]
+        hump_frames = [
+            SensorFrame(
+                frame_id=f"H-{i}",
+                timestamp=2000.0 + i * 0.1,
+                gps=GPSCoordinate(12.95, 77.58),
+                accelerometer=AccelerometerReading(0.0, 0.0, z, 2000.0 + i * 0.1),
+                vehicle_speed_kmh=30.0,
+            )
+            for i, z in enumerate(hump_vals)
+        ]
+        dets = detector.process_batch(hump_frames)
+        assert len(dets) >= 1
+        assert dets[0].anomaly_type == AnomalyType.SPEED_BUMP
+
+        rg = ReportGenerator()
+        rep = rg.generate(dets, total_distance_km=2.0, total_frames=len(hump_frames))
+        pothole_equiv = DetectedAnomaly(
+            anomaly_type=AnomalyType.POTHOLE,
+            severity=dets[0].severity,
+            confidence=dets[0].confidence,
+            location=dets[0].location,
+            peak_vertical_g=dets[0].peak_vertical_g,
+        )
+        pothole_rep = rg.generate([pothole_equiv], total_distance_km=2.0, total_frames=len(hump_frames))
+        assert rep.road_quality_score >= 85.0
+        assert rep.road_quality_score > pothole_rep.road_quality_score
+
+        # 2. Cross-device defect within 45m (different vehicle classification) merges & averages values
+        lat_c = 12.9612 + ((int(time.time() * 100) % 40) * 0.001)
+        lon_c = 77.6012
+        a_moto = DetectedAnomaly(
+            anomaly_type=AnomalyType.POTHOLE,
+            severity=SeverityLevel.HIGH,
+            confidence=0.82,
+            location=GPSCoordinate(latitude=lat_c, longitude=lon_c),
+            peak_vertical_g=0.80,
+            vehicle_speed_kmh=40.0,
+        )
+        r1, new1 = database.insert_or_update_anomaly(a_moto, user_id="dev_moto")
+        assert new1 is True
+
+        # Second device ~25m away with softer suspension classifies as surface_depression
+        a_bus = DetectedAnomaly(
+            anomaly_type=AnomalyType.SURFACE_DEPRESSION,
+            severity=SeverityLevel.MODERATE,
+            confidence=0.72,
+            location=GPSCoordinate(latitude=lat_c + 0.00022, longitude=lon_c),
+            peak_vertical_g=0.40,
+            vehicle_speed_kmh=50.0,
+        )
+        r2, new2 = database.insert_or_update_anomaly(a_bus, user_id="dev_bus")
+        assert new2 is False
+        assert r2["anomaly_id"] == r1["anomaly_id"]
+        assert r2["anomaly_type"] == "pothole"
+        assert r2["peak_vertical_g"] == pytest.approx(0.60, abs=0.01)
+        assert r2["verified_count"] >= 2
+
+        # Speed hump at same spot stays separate from pothole cluster
+        r_hump, new_h = database.insert_or_update_anomaly(dets[0], user_id="dev_bus")
+        assert new_h is True
+        assert r_hump["anomaly_id"] != r1["anomaly_id"]
+
+        database.resolve_anomaly(r1["anomaly_id"])
+        database.resolve_anomaly(r_hump["anomaly_id"])
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 10. FASTAPI & REAL-TIME WEBSOCKET API TESTS

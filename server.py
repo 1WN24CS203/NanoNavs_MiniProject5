@@ -10,6 +10,7 @@ FastAPI + WebSockets + SQLite server providing:
 """
 
 import asyncio
+from collections import deque
 import json
 import math
 import os
@@ -582,6 +583,7 @@ async def report_manual_anomaly(req: ManualReportRequest, request: Request):
         anomaly=anomaly,
         address=req.address or "",
         city=req.city or "",
+        user_id=uid or "",
     )
 
     calibrated_user = None
@@ -687,6 +689,15 @@ async def update_complaint_status_endpoint(complaint_id: str, status: str = Quer
 
 
 # ── Platform Data Manager & Verification Audit Endpoints ─────────────────────
+
+@app.post("/api/admin/compact-anomalies")
+async def compact_anomalies_endpoint(request: Request):
+    """Server employee action to merge nearby duplicate hazard records into single averaged clusters."""
+    emp_user = extract_current_user(request)
+    if not emp_user or not database.is_employee_role(emp_user.get("role")):
+        raise HTTPException(status_code=403, detail="Server employee authentication required")
+    return database.compact_existing_anomalies()
+
 
 @app.post("/api/admin/run-tests")
 async def run_verification_audit():
@@ -947,8 +958,9 @@ async def start_trip(req: StartTripRequest, request: Request):
         enable_handling_guard=True,
         min_speed_kmh=15.0,  # Strict vehicle driving speed gate (>= 15 km/h)
         warmup_frames=5,     # Ignore startup tap/mount settling frames on live trips
+        min_cooldown_sec=2.0,  # Prevent 20km rough-road event flooding
     )
-    trip_frames[trip_id] = []
+    trip_frames[trip_id] = deque(maxlen=300)
     start_ts = time.time()
     trip_metadata[trip_id] = {
         "trip_id": trip_id,
@@ -962,6 +974,7 @@ async def start_trip(req: StartTripRequest, request: Request):
         "start_time": start_ts,
         "last_loc_broadcast": 0.0,
         "packets_count": 0,
+        "frames_count": 0,
         "anomalies": [],
     }
 
@@ -1019,9 +1032,15 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
     trip_id = req.trip_id
     detector = trip_detectors.get(trip_id)
     if not detector:
-        detector = AnomalyDetector(window_size=5, min_confidence=0.38, enable_handling_guard=True, min_speed_kmh=15.0)
+        detector = AnomalyDetector(
+            window_size=5,
+            min_confidence=0.38,
+            enable_handling_guard=True,
+            min_speed_kmh=15.0,
+            min_cooldown_sec=2.0,
+        )
         trip_detectors[trip_id] = detector
-        trip_frames[trip_id] = []
+        trip_frames[trip_id] = deque(maxlen=300)
         trip_metadata[trip_id] = {
             "trip_id": trip_id,
             "user_id": req.user_id or "guest_driver",
@@ -1029,6 +1048,7 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
             "route_name": req.route_name or "Mobile Telemetry",
             "anomalies": [],
             "packets_count": 0,
+            "frames_count": 0,
             "start_time": time.time(),
             "last_loc_broadcast": 0.0,
         }
@@ -1132,14 +1152,29 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
     )
 
     trip_frames[trip_id].append(frame)
+    trip_metadata[trip_id]["frames_count"] = trip_metadata[trip_id].get("frames_count", 0) + 1
 
     detection = detector.process_frame(frame)
     if detection:
         trip_metadata[trip_id]["anomalies"].append(detection)
 
+        # Two-tier scale filter: low-impact single-pass cracks (< 0.40g) stay in trip stats unless already tracked
+        is_minor_tremor = (
+            detection.anomaly_type in (AnomalyType.CRACK, AnomalyType.UNKNOWN)
+            and detection.peak_vertical_g < 0.40
+            and detection.confidence < 0.65
+        )
+        if is_minor_tremor and database.find_nearby_defect(req.latitude, req.longitude, detection.anomaly_type.value) is None:
+            return {
+                "detected": False,
+                "minor_vibration_logged": True,
+                "anomaly_type": detection.anomaly_type.value,
+            }
+
         record, is_new = database.insert_or_update_anomaly(
             anomaly=detection,
             trip_id=trip_id,
+            user_id=uid,
         )
         database.calibrate_user_telemetry(
             uid,
@@ -1198,11 +1233,12 @@ async def end_trip(req: EndTripRequest, request: Request):
     duration_sec = req.duration_sec or (time.time() - meta.get("start_time", time.time()))
 
     generator = ReportGenerator()
+    total_frames = meta.get("frames_count", len(frames))
     report = generator.generate(
         anomalies=detected,
         route_name=req.route_name or meta.get("route_name", "Live Navigation Trip"),
         total_distance_km=max(0.1, distance_km),
-        total_frames=max(len(frames), 1),
+        total_frames=max(total_frames, 1),
     )
 
     end_lat = req.end_lat or meta.get("end_lat", 0.0)
@@ -1218,7 +1254,7 @@ async def end_trip(req: EndTripRequest, request: Request):
         end_lon=end_lon,
         distance_km=distance_km,
         duration_sec=duration_sec,
-        frames_count=len(frames),
+        frames_count=total_frames,
         anomaly_count=len(detected),
         road_quality_score=report.road_quality_score,
         summary=report.summary,

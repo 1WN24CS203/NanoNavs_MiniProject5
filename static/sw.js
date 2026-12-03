@@ -1,5 +1,5 @@
 // NanoNavs Service Worker — High Integrity Caching & Dynamic Network-First Engine
-const CACHE_NAME = 'nanonavs-v5.2-live';
+const CACHE_NAME = 'nanonavs-v5.3-live';
 
 const STATIC_ASSETS = [
   '/manifest.json',
@@ -33,6 +33,11 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+
+  // Never intercept cross-origin map tiles (Google Maps / OSM) or external CDNs
+  if (url.origin !== self.location.origin) {
+    return;
+  }
 
   // 1. Dynamic API routes and WebSockets: Direct Network bypass
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) {

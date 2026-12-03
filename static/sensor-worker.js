@@ -17,6 +17,7 @@ const MAX_SPEED_AMPLIFICATION = 1.30;
 const SPEED_PEDESTRIAN_MAX_KMH = 12.0; // Walking & running occur below 12 km/h
 
 let windowBuffer = [];
+let baselineHistory = [];
 let windowSize = 5;
 let cooldownFrames = 0;
 let warmupRemaining = 8; // Ignore initial settling frames at trip start
@@ -32,6 +33,7 @@ self.onmessage = function (e) {
     if (payload && payload.enableHandlingGuard !== undefined) enableHandlingGuard = payload.enableHandlingGuard;
     if (payload && payload.reset) {
       windowBuffer = [];
+      baselineHistory = [];
       cooldownFrames = 0;
       gravityTracker = null;
       warmupRemaining = (payload.warmupFrames !== undefined) ? payload.warmupFrames : 8;
@@ -161,26 +163,50 @@ function processSensorFrame(rawFrame) {
   const dyn3d = Math.sqrt(dynX * dynX + dynY * dynY + dynZ * dynZ);
   const vMag = Math.max(dynZ, 0.72 * dyn3d);
 
+  // Update vehicle/suspension ambient vibration baseline on calm frames
+  if (vMag < 0.26) {
+    baselineHistory.push(vMag);
+    if (baselineHistory.length > 30) baselineHistory.shift();
+  }
+
+  let ambientVib = 0.07;
+  if (baselineHistory.length >= 5) {
+    const sorted = [...baselineHistory].sort((a, b) => a - b);
+    ambientVib = Math.min(0.24, Math.max(0.05, sorted[Math.floor(sorted.length / 2)]));
+  }
+  let suspensionGain = 1.0;
+  let dynamicNoiseFloor = THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR;
+  if (ambientVib > 0.11) {
+    suspensionGain = Math.max(0.78, 1.0 - (ambientVib - 0.10) * 1.4);
+    dynamicNoiseFloor = Math.max(THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR, ambientVib * 2.4);
+  } else {
+    suspensionGain = Math.min(1.18, 1.0 + Math.max(0.0, 0.08 - ambientVib) * 2.2);
+  }
+
   // 5. Vehicle Vibration Noise Gate (Engine rumble and chassis idle hum)
-  if (vMag < THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR) {
+  if (vMag < dynamicNoiseFloor) {
     return; // Normal vehicle vibration floor — ignore
   }
 
-  // Calibrated speed-adjusted sensitivity factor matching server detector.py
+  // Calibrated speed & suspension-adjusted sensitivity matching server detector.py
   let speedFactor = 1.0;
   if (frame.speed_kmh > 30) {
     speedFactor = Math.min(MAX_SPEED_AMPLIFICATION, 1.0 + (frame.speed_kmh - 30) * SPEED_AMPLIFICATION_FACTOR);
   }
-  const adjustedVMag = vMag * speedFactor;
+  const adjustedVMag = vMag * speedFactor * suspensionGain;
 
   let anomalyType = null;
   let sAcc = 0.0;
 
-  if (adjustedVMag >= THRESHOLD_POTHOLE_G) {
+  // Waveform-first classification: differentiate humps (speed bumps) from sharp potholes even above 0.45g
+  if (adjustedVMag >= THRESHOLD_SPEED_BUMP_G && isHumpWaveform(frame, adjustedVMag)) {
+    anomalyType = 'speed_bump';
+    sAcc = Math.min(0.92, 0.55 + (adjustedVMag - THRESHOLD_SPEED_BUMP_G) * 1.4);
+  } else if (adjustedVMag >= THRESHOLD_POTHOLE_G) {
     anomalyType = 'pothole';
     sAcc = Math.min(1.0, 0.65 + (adjustedVMag - THRESHOLD_POTHOLE_G) * 1.2);
   } else if (adjustedVMag >= THRESHOLD_SPEED_BUMP_G) {
-    anomalyType = isSymmetricBump() ? 'speed_bump' : 'surface_depression';
+    anomalyType = 'surface_depression';
     sAcc = Math.min(0.92, 0.55 + (adjustedVMag - THRESHOLD_SPEED_BUMP_G) * 1.5);
   } else if (adjustedVMag >= THRESHOLD_CRACK_G) {
     anomalyType = 'crack';
@@ -223,13 +249,23 @@ function processSensorFrame(rawFrame) {
       description: `[${severity.toUpperCase()}] ${anomalyType.replace('_', ' ')} detected (${adjustedVMag.toFixed(2)}g)`
     };
 
-    cooldownFrames = 3; // Prevent duplicate hits for 3 frames
+    cooldownFrames = 8; // Prevent rough-road multi-frame spam on the same event
 
     self.postMessage({
       type: 'ANOMALY_DETECTED',
       payload: anomaly
     });
   }
+}
+
+function isHumpWaveform(frame, adjustedVMag) {
+  if (windowBuffer.length < 3 || adjustedVMag >= 1.15) return false;
+  const devs = windowBuffer.map((f) => (f.accelerometer.z || 1.0) - 1.0);
+  const elevatedPos = devs.filter((d) => d >= 0.12).length;
+  const minDev = Math.min(...devs);
+  if (minDev <= -0.22) return false;
+  if (frame.decibel_level >= 80) return false;
+  return (isSymmetricBump() && elevatedPos >= 2) || elevatedPos >= 3;
 }
 
 function isPedestrianGait() {

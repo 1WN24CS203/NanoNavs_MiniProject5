@@ -841,20 +841,114 @@ def get_active_drivers(max_age_sec: float = 120.0) -> List[dict]:
 
 # ── Crowdsourced Anomalies (MongoDB + SQLite) ────────────────────────────────
 
+CLUSTER_MERGE_RADIUS_M = 45.0
+_DEFECT_PRIORITY = {
+    "crack": 1,
+    "unknown": 1,
+    "surface_depression": 2,
+    "manhole_cover": 2,
+    "road_joint": 2,
+    "debris": 2,
+    "pothole": 3,
+}
+
+
+def _recalibrate_cluster_severity(atype_str: str, peak_g: float, conf: float) -> str:
+    """Computes calibrated severity from multi-device averaged G-force and confidence."""
+    if atype_str == "pothole":
+        if peak_g >= 1.05 and conf >= 0.80:
+            return "critical"
+        if peak_g >= 0.72:
+            return "high"
+        return "moderate"
+    if atype_str in ("speed_bump", "surface_depression"):
+        if peak_g >= 0.78:
+            return "high"
+        if peak_g >= 0.45:
+            return "moderate"
+        return "low"
+    if atype_str == "crack":
+        return "moderate" if peak_g >= 0.30 else "low"
+    return "low"
+
+
+def _merge_cluster_type(existing_type: str, incoming_type: str) -> str:
+    """Unifies compatible defect classifications from different vehicle suspensions while isolating humps."""
+    if existing_type == "speed_bump" or incoming_type == "speed_bump":
+        return existing_type
+    p_cur = _DEFECT_PRIORITY.get(existing_type, 1)
+    p_new = _DEFECT_PRIORITY.get(incoming_type, 1)
+    return incoming_type if p_new > p_cur else existing_type
+
+
+def find_nearby_defect(lat: float, lon: float, anomaly_type: str, radius_m: float = CLUSTER_MERGE_RADIUS_M) -> Optional[dict]:
+    """Checks if an active hazard cluster of the same family (hump vs defect) exists within radius_m."""
+    bbox = max(0.0006, radius_m / 90000.0)
+    is_hump = anomaly_type == "speed_bump"
+
+    mdb = get_mongo_db()
+    if mdb is not None:
+        try:
+            q: dict = {
+                "latitude": {"$gte": lat - bbox, "$lte": lat + bbox},
+                "longitude": {"$gte": lon - bbox, "$lte": lon + bbox},
+                "status": {"$ne": "resolved"},
+                "anomaly_type": "speed_bump" if is_hump else {"$ne": "speed_bump"},
+            }
+            best = None
+            best_dist = radius_m + 1.0
+            for row in mdb.anomalies.find(q, {"_id": 0}):
+                dist = haversine_m(lat, lon, row["latitude"], row["longitude"])
+                if dist <= radius_m and dist < best_dist:
+                    best = row
+                    best_dist = dist
+            return best
+        except Exception:
+            pass
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    op = "=" if is_hump else "!="
+    cursor.execute(
+        f"""
+        SELECT * FROM anomalies
+        WHERE latitude BETWEEN ? AND ?
+          AND longitude BETWEEN ? AND ?
+          AND anomaly_type {op} 'speed_bump'
+          AND status != 'resolved'
+        """,
+        (lat - bbox, lat + bbox, lon - bbox, lon + bbox),
+    )
+    best = None
+    best_dist = radius_m + 1.0
+    for r in cursor.fetchall():
+        row = dict(r)
+        dist = haversine_m(lat, lon, row["latitude"], row["longitude"])
+        if dist <= radius_m and dist < best_dist:
+            best = row
+            best_dist = dist
+    conn.close()
+    return best
+
+
 def insert_or_update_anomaly(
     anomaly: DetectedAnomaly,
     trip_id: str = "",
     address: str = "",
     city: str = "",
+    user_id: str = "",
 ) -> Tuple[dict, bool]:
     """
-    Inserts a detected anomaly into the universal database or increments verification
-    count if an existing anomaly of the same type is within 25 meters (crowdsourced verification).
+    Inserts a detected anomaly into the universal database or merges into an existing
+    cluster of the same family within 45 meters across different devices, averaging
+    centroid GPS, vertical impact G, speed, and acoustic dB.
     """
     lat = anomaly.location.latitude if anomaly.location else 0.0
     lon = anomaly.location.longitude if anomaly.location else 0.0
     now_ts = time.time()
-    bbox = 0.0005
+    bbox = 0.0006
+    is_hump = anomaly.anomaly_type == AnomalyType.SPEED_BUMP
+    contrib_id = (user_id or trip_id or "").strip()
 
     mdb = get_mongo_db()
     if mdb is not None:
@@ -866,39 +960,56 @@ def insert_or_update_anomaly(
             nearby = list(mdb.anomalies.find({
                 "latitude": {"$gte": lat - bbox, "$lte": lat + bbox},
                 "longitude": {"$gte": lon - bbox, "$lte": lon + bbox},
-                "anomaly_type": anomaly.anomaly_type.value,
+                "anomaly_type": "speed_bump" if is_hump else {"$ne": "speed_bump"},
                 "status": {"$ne": "resolved"},
             }, {"_id": 0}))
 
+            closest_row = None
+            closest_dist = CLUSTER_MERGE_RADIUS_M + 1.0
             for row in nearby:
                 dist = haversine_m(lat, lon, row["latitude"], row["longitude"])
-                if dist <= 25.0:
-                    prev_n = row.get("verified_count", 1)
-                    new_count = prev_n + 1
-                    avg_peak_g = round(((row.get("peak_vertical_g", 0.0) * prev_n) + anomaly.peak_vertical_g) / new_count, 3)
-                    avg_speed = round(((row.get("vehicle_speed_kmh", 0.0) * prev_n) + (anomaly.vehicle_speed_kmh or 0.0)) / new_count, 1)
-                    avg_acoustic = round(((row.get("peak_acoustic_db", 0.0) * prev_n) + (anomaly.peak_acoustic_db or 0.0)) / new_count, 1)
-                    avg_lat = round(((row["latitude"] * prev_n) + lat) / new_count, 6)
-                    avg_lon = round(((row["longitude"] * prev_n) + lon) / new_count, 6)
-                    new_conf = min(0.99, round(0.60 + 0.12 * min(new_count, 3), 2))
+                if dist <= CLUSTER_MERGE_RADIUS_M and dist < closest_dist:
+                    closest_row = row
+                    closest_dist = dist
 
-                    new_status = "verified" if row.get("status") == "verified" else "auto_flagged"
-                    updates = {
-                        "verified_count": new_count,
-                        "confidence": new_conf,
-                        "peak_vertical_g": avg_peak_g,
-                        "vehicle_speed_kmh": avg_speed,
-                        "peak_acoustic_db": avg_acoustic,
-                        "latitude": avg_lat,
-                        "longitude": avg_lon,
-                        "status": new_status,
-                        "updated_at": now_ts,
-                    }
-                    mdb.anomalies.update_one({"anomaly_id": row["anomaly_id"]}, {"$set": updates})
-                    row.update(updates)
-                    return row, False
+            if closest_row is not None:
+                prev_n = int(closest_row.get("verified_count", 1) or 1)
+                new_count = prev_n + 1
+                avg_peak_g = round(((closest_row.get("peak_vertical_g", 0.0) * prev_n) + anomaly.peak_vertical_g) / new_count, 3)
+                avg_speed = round(((closest_row.get("vehicle_speed_kmh", 0.0) * prev_n) + (anomaly.vehicle_speed_kmh or 0.0)) / new_count, 1)
+                avg_acoustic = round(((closest_row.get("peak_acoustic_db", 0.0) * prev_n) + (anomaly.peak_acoustic_db or 0.0)) / new_count, 1)
+                avg_lat = round(((closest_row["latitude"] * prev_n) + lat) / new_count, 6)
+                avg_lon = round(((closest_row["longitude"] * prev_n) + lon) / new_count, 6)
+                merged_type = _merge_cluster_type(closest_row.get("anomaly_type", "pothole"), anomaly.anomaly_type.value)
+                new_conf = min(0.99, round(0.60 + 0.12 * min(new_count, 3), 2))
+                new_sev = _recalibrate_cluster_severity(merged_type, avg_peak_g, new_conf)
+                new_status = "verified" if closest_row.get("status") == "verified" else "auto_flagged"
+
+                contributors = list(closest_row.get("contributor_ids") or [])
+                if contrib_id and contrib_id not in contributors:
+                    contributors.append(contrib_id)
+
+                updates = {
+                    "anomaly_type": merged_type,
+                    "severity": new_sev,
+                    "verified_count": new_count,
+                    "confidence": new_conf,
+                    "peak_vertical_g": avg_peak_g,
+                    "vehicle_speed_kmh": avg_speed,
+                    "peak_acoustic_db": avg_acoustic,
+                    "latitude": avg_lat,
+                    "longitude": avg_lon,
+                    "status": new_status,
+                    "updated_at": now_ts,
+                    "contributor_ids": contributors[-20:],
+                    "devices_count": max(1, len(contributors)),
+                }
+                mdb.anomalies.update_one({"anomaly_id": closest_row["anomaly_id"]}, {"$set": updates})
+                closest_row.update(updates)
+                return closest_row, False
 
             initial_status = anomaly.status if anomaly.status in ("verified", "resolved") else "auto_flagged"
+            contributors = [contrib_id] if contrib_id else []
             doc = {
                 "anomaly_id": anomaly.anomaly_id,
                 "anomaly_type": anomaly.anomaly_type.value,
@@ -920,6 +1031,8 @@ def insert_or_update_anomaly(
                 "verified_by": None,
                 "verified_at": None,
                 "trip_id": trip_id,
+                "contributor_ids": contributors,
+                "devices_count": max(1, len(contributors)),
                 "created_at": datetime.now().isoformat(),
             }
             mdb.anomalies.insert_one(dict(doc))
@@ -938,58 +1051,69 @@ def insert_or_update_anomaly(
         conn.close()
         return res, False
 
+    op = "=" if is_hump else "!="
     cursor.execute(
-        """
+        f"""
         SELECT * FROM anomalies
         WHERE latitude BETWEEN ? AND ?
           AND longitude BETWEEN ? AND ?
-          AND anomaly_type = ?
+          AND anomaly_type {op} 'speed_bump'
           AND status != 'resolved'
         """,
-        (lat - bbox, lat + bbox, lon - bbox, lon + bbox, anomaly.anomaly_type.value),
+        (lat - bbox, lat + bbox, lon - bbox, lon + bbox),
     )
     nearby = cursor.fetchall()
 
-    for row in nearby:
-        dist = haversine_m(lat, lon, row["latitude"], row["longitude"])
-        if dist <= 25.0:
-            new_count = row["verified_count"] + 1
-            prev_n = row["verified_count"]
+    closest_row = None
+    closest_dist = CLUSTER_MERGE_RADIUS_M + 1.0
+    for r in nearby:
+        dist = haversine_m(lat, lon, r["latitude"], r["longitude"])
+        if dist <= CLUSTER_MERGE_RADIUS_M and dist < closest_dist:
+            closest_row = dict(r)
+            closest_dist = dist
 
-            avg_peak_g = round(((row["peak_vertical_g"] * prev_n) + anomaly.peak_vertical_g) / new_count, 3)
-            new_speed = anomaly.vehicle_speed_kmh or 0.0
-            avg_speed = round(((row["vehicle_speed_kmh"] * prev_n) + new_speed) / new_count, 1)
-            new_acoustic = anomaly.peak_acoustic_db or 0.0
-            avg_acoustic = round(((row["peak_acoustic_db"] * prev_n) + new_acoustic) / new_count, 1)
-            avg_lat = round(((row["latitude"] * prev_n) + lat) / new_count, 6)
-            avg_lon = round(((row["longitude"] * prev_n) + lon) / new_count, 6)
+    if closest_row is not None:
+        prev_n = int(closest_row["verified_count"] or 1)
+        new_count = prev_n + 1
+        avg_peak_g = round(((closest_row["peak_vertical_g"] * prev_n) + anomaly.peak_vertical_g) / new_count, 3)
+        new_speed = anomaly.vehicle_speed_kmh or 0.0
+        avg_speed = round(((closest_row["vehicle_speed_kmh"] * prev_n) + new_speed) / new_count, 1)
+        new_acoustic = anomaly.peak_acoustic_db or 0.0
+        avg_acoustic = round(((closest_row["peak_acoustic_db"] * prev_n) + new_acoustic) / new_count, 1)
+        avg_lat = round(((closest_row["latitude"] * prev_n) + lat) / new_count, 6)
+        avg_lon = round(((closest_row["longitude"] * prev_n) + lon) / new_count, 6)
 
-            new_status = "verified" if row["status"] == "verified" else "auto_flagged"
-            new_conf = min(0.99, round(0.60 + 0.12 * min(new_count, 3), 2))
+        merged_type = _merge_cluster_type(closest_row["anomaly_type"], anomaly.anomaly_type.value)
+        new_status = "verified" if closest_row["status"] == "verified" else "auto_flagged"
+        new_conf = min(0.99, round(0.60 + 0.12 * min(new_count, 3), 2))
+        new_sev = _recalibrate_cluster_severity(merged_type, avg_peak_g, new_conf)
 
-            cursor.execute(
-                """
-                UPDATE anomalies
-                SET verified_count = ?, confidence = ?, peak_vertical_g = ?,
-                    vehicle_speed_kmh = ?, peak_acoustic_db = ?,
-                    latitude = ?, longitude = ?, status = ?, updated_at = ?
-                WHERE anomaly_id = ?
-                """,
-                (new_count, new_conf, avg_peak_g, avg_speed, avg_acoustic, avg_lat, avg_lon, new_status, now_ts, row["anomaly_id"]),
-            )
-            conn.commit()
-            updated_row = dict(row)
-            updated_row["verified_count"] = new_count
-            updated_row["confidence"] = new_conf
-            updated_row["peak_vertical_g"] = avg_peak_g
-            updated_row["vehicle_speed_kmh"] = avg_speed
-            updated_row["peak_acoustic_db"] = avg_acoustic
-            updated_row["latitude"] = avg_lat
-            updated_row["longitude"] = avg_lon
-            updated_row["status"] = new_status
-            updated_row["updated_at"] = now_ts
-            conn.close()
-            return updated_row, False
+        cursor.execute(
+            """
+            UPDATE anomalies
+            SET anomaly_type = ?, severity = ?, verified_count = ?, confidence = ?, peak_vertical_g = ?,
+                vehicle_speed_kmh = ?, peak_acoustic_db = ?,
+                latitude = ?, longitude = ?, status = ?, updated_at = ?
+            WHERE anomaly_id = ?
+            """,
+            (merged_type, new_sev, new_count, new_conf, avg_peak_g, avg_speed, avg_acoustic, avg_lat, avg_lon, new_status, now_ts, closest_row["anomaly_id"]),
+        )
+        conn.commit()
+        closest_row.update({
+            "anomaly_type": merged_type,
+            "severity": new_sev,
+            "verified_count": new_count,
+            "confidence": new_conf,
+            "peak_vertical_g": avg_peak_g,
+            "vehicle_speed_kmh": avg_speed,
+            "peak_acoustic_db": avg_acoustic,
+            "latitude": avg_lat,
+            "longitude": avg_lon,
+            "status": new_status,
+            "updated_at": now_ts,
+        })
+        conn.close()
+        return closest_row, False
 
     now_str = datetime.now().isoformat()
     ev_ts = anomaly.timestamp or now_ts
@@ -1081,6 +1205,109 @@ def verify_anomaly(anomaly_id: str, verified_by: Optional[str] = None) -> Option
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def compact_existing_anomalies(radius_m: float = CLUSTER_MERGE_RADIUS_M) -> dict:
+    """
+    Compacts redundant anomalies within `radius_m` (same family: hump vs defect)
+    into single averaged cluster records, reducing database size at scale.
+    """
+    now_ts = time.time()
+    merged_count = 0
+    before_count = 0
+    after_count = 0
+
+    def _compact_docs(docs: List[dict]):
+        clusters: List[dict] = []
+        to_delete: List[str] = []
+        to_update: List[dict] = []
+        for doc in docs:
+            if doc.get("status") == "resolved":
+                clusters.append(doc)
+                continue
+            lat = float(doc.get("latitude", 0.0) or 0.0)
+            lon = float(doc.get("longitude", 0.0) or 0.0)
+            is_hump = doc.get("anomaly_type") == "speed_bump"
+            matched = None
+            for cl in clusters:
+                if cl.get("status") == "resolved":
+                    continue
+                if (cl.get("anomaly_type") == "speed_bump") != is_hump:
+                    continue
+                if haversine_m(lat, lon, cl["latitude"], cl["longitude"]) <= radius_m:
+                    matched = cl
+                    break
+            if not matched:
+                doc["_dirty"] = False
+                clusters.append(doc)
+                continue
+
+            n1 = int(matched.get("verified_count", 1) or 1)
+            n2 = int(doc.get("verified_count", 1) or 1)
+            total_n = n1 + n2
+            matched["latitude"] = round(((matched["latitude"] * n1) + (lat * n2)) / total_n, 6)
+            matched["longitude"] = round(((matched["longitude"] * n1) + (lon * n2)) / total_n, 6)
+            matched["peak_vertical_g"] = round(((matched.get("peak_vertical_g", 0.0) * n1) + (doc.get("peak_vertical_g", 0.0) * n2)) / total_n, 3)
+            matched["vehicle_speed_kmh"] = round(((matched.get("vehicle_speed_kmh", 0.0) * n1) + (doc.get("vehicle_speed_kmh", 0.0) * n2)) / total_n, 1)
+            matched["peak_acoustic_db"] = round(((matched.get("peak_acoustic_db", 0.0) * n1) + (doc.get("peak_acoustic_db", 0.0) * n2)) / total_n, 1)
+            matched["verified_count"] = total_n
+            matched["anomaly_type"] = _merge_cluster_type(matched.get("anomaly_type", "pothole"), doc.get("anomaly_type", "pothole"))
+            matched["confidence"] = min(0.99, round(0.60 + 0.12 * min(total_n, 3), 2))
+            matched["severity"] = _recalibrate_cluster_severity(matched["anomaly_type"], matched["peak_vertical_g"], matched["confidence"])
+            if doc.get("status") == "verified" and matched.get("status") != "verified":
+                matched["status"] = "verified"
+                matched["verified_by"] = doc.get("verified_by") or "Merged Verified"
+            matched["updated_at"] = now_ts
+            matched["_dirty"] = True
+            to_delete.append(doc["anomaly_id"])
+
+        for cl in clusters:
+            if cl.pop("_dirty", False):
+                to_update.append(cl)
+        return clusters, to_update, to_delete
+
+    mdb = get_mongo_db()
+    if mdb is not None:
+        try:
+            docs = list(mdb.anomalies.find({}, {"_id": 0}).sort([("verified_count", -1), ("timestamp", 1)]))
+            before_count = len(docs)
+            clusters, to_update, to_delete = _compact_docs(docs)
+            for cl in to_update:
+                aid = cl["anomaly_id"]
+                mdb.anomalies.update_one({"anomaly_id": aid}, {"$set": {k: v for k, v in cl.items() if k != "anomaly_id"}})
+            if to_delete:
+                mdb.anomalies.delete_many({"anomaly_id": {"$in": to_delete}})
+            merged_count = len(to_delete)
+            after_count = len(clusters)
+            return {"engine": "MongoDB", "before": before_count, "after": after_count, "merged": merged_count}
+        except Exception as e:
+            print(f"[NanoNavs DB] MongoDB compaction warning: {e}")
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    docs = [dict(r) for r in cursor.execute("SELECT * FROM anomalies ORDER BY verified_count DESC, timestamp ASC").fetchall()]
+    before_count = len(docs)
+    clusters, to_update, to_delete = _compact_docs(docs)
+    for cl in to_update:
+        cursor.execute(
+            """
+            UPDATE anomalies
+            SET anomaly_type = ?, severity = ?, verified_count = ?, confidence = ?,
+                peak_vertical_g = ?, vehicle_speed_kmh = ?, peak_acoustic_db = ?,
+                latitude = ?, longitude = ?, status = ?, updated_at = ?
+            WHERE anomaly_id = ?
+            """,
+            (
+                cl["anomaly_type"], cl["severity"], cl["verified_count"], cl["confidence"],
+                cl["peak_vertical_g"], cl["vehicle_speed_kmh"], cl["peak_acoustic_db"],
+                cl["latitude"], cl["longitude"], cl["status"], now_ts, cl["anomaly_id"],
+            ),
+        )
+    if to_delete:
+        cursor.executemany("DELETE FROM anomalies WHERE anomaly_id = ?", [(aid,) for aid in to_delete])
+    conn.commit()
+    conn.close()
+    return {"engine": "SQLite", "before": before_count, "after": after_count or len(clusters), "merged": len(to_delete)}
 
 
 def resolve_anomaly(anomaly_id: str) -> Optional[dict]:

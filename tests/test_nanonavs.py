@@ -557,6 +557,32 @@ class TestPhoneHandlingGuard:
         assert len(detections) >= 1
         assert detections[0].anomaly_type == AnomalyType.POTHOLE
 
+    def test_bus_sway_not_suppressed_and_moderate_bump_not_critical(self):
+        """Brief bus chassis lurches (2.6 rad/s) and normal bumps should not suppress route or mark critical."""
+        detector = AnomalyDetector(enable_handling_guard=True, warmup_frames=4)
+        frames = []
+        for i in range(12):
+            ts = 1000.0 + i * 0.1
+            # Frame 1 has startup tap jolt -> must be ignored during warmup_frames=4
+            z = 1.95 if i == 1 else (1.55 if i == 8 else 1.0)
+            # Momentary 2.60 rad/s bus lurch on bump frame 8, calm 0.35 rad/s chassis sway otherwise
+            gyro = GyroscopeReading(x=1.5, y=1.5, z=1.5, timestamp=ts) if i == 8 else GyroscopeReading(x=0.2, y=0.2, z=0.2, timestamp=ts)
+            frames.append(
+                SensorFrame(
+                    frame_id=f"BUS-{i}",
+                    timestamp=ts,
+                    gps=GPSCoordinate(12.9, 77.6),
+                    accelerometer=AccelerometerReading(0.05, 0.05, z, ts),
+                    gyroscope=gyro,
+                    vehicle_speed_kmh=48.0,
+                )
+            )
+        detections = detector.process_batch(frames)
+        # Startup spike at i=1 ignored; bus bump at i=8 detected and NOT marked critical
+        assert len(detections) == 1
+        assert detections[0].timestamp == pytest.approx(1000.8)
+        assert detections[0].severity in (SeverityLevel.LOW, SeverityLevel.MODERATE, SeverityLevel.HIGH)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 8. CUSTOM UNRESTRICTED WORLDWIDE ROUTING
@@ -594,11 +620,12 @@ class TestCustomRouteGeneration:
 class TestUniversalDatabase:
     def test_insert_and_crowd_verification(self):
         import database
+        lat_base = 12.9412 + ((int(time.time() * 100) % 50) * 0.001)
         anomaly = DetectedAnomaly(
             anomaly_type=AnomalyType.POTHOLE,
             severity=SeverityLevel.CRITICAL,
             confidence=0.88,
-            location=GPSCoordinate(latitude=12.9412, longitude=77.5658),
+            location=GPSCoordinate(latitude=lat_base, longitude=77.5658),
             peak_vertical_g=1.85,
             description="BMSCE pothole test",
         )
@@ -610,7 +637,7 @@ class TestUniversalDatabase:
             anomaly_type=AnomalyType.POTHOLE,
             severity=SeverityLevel.CRITICAL,
             confidence=0.90,
-            location=GPSCoordinate(latitude=12.94125, longitude=77.56585),
+            location=GPSCoordinate(latitude=lat_base + 0.00005, longitude=77.56585),
             peak_vertical_g=1.90,
             description="BMSCE duplicate hit",
         )
@@ -624,6 +651,7 @@ class TestUniversalDatabase:
         assert verified is not None
         assert verified["status"] == "verified"
         assert verified["verified_by"] == "Ops Inspector"
+        database.resolve_anomaly(rec2["anomaly_id"])
 
     def test_trip_save_and_stats(self):
         import database
@@ -699,6 +727,8 @@ class TestUniversalApiEndpoints:
 
         frame_resp = self.client.post("/api/trip/frame", json={
             "trip_id": f"TEST-TRIP-LIFECYCLE-{os.getpid()}",
+            "user_id": "test_driver_007",
+            "driver_name": "Field Collector 007",
             "timestamp": 1700000000.0,
             "latitude": 12.935,
             "longitude": 77.585,
@@ -707,8 +737,24 @@ class TestUniversalApiEndpoints:
             "accel_z": 1.85,
             "speed_kmh": 35.0,
             "decibel_level": 82.0,
+            "route_name": "Test Lifecycle Route",
+            "packets_count": 7,
+            "anomalies_count": 0,
+            "distance_km": 1.4,
+            "sensor_state": "Active Streaming",
         })
         assert frame_resp.status_code == 200
+        # Warmup frame 1 must NOT trigger false detection at trip start
+        assert frame_resp.json()["detected"] is False
+
+        # Verify live collector details appear in /api/drivers with full metadata
+        drv_resp = self.client.get("/api/drivers")
+        assert drv_resp.status_code == 200
+        active = [d for d in drv_resp.json()["drivers"] if d["user_id"] == "test_driver_007"]
+        assert len(active) == 1
+        assert active[0]["route_name"] == "Test Lifecycle Route"
+        assert active[0]["packets_count"] >= 1
+        assert active[0]["sensor_state"] == "Active Streaming"
 
         end_resp = self.client.post("/api/trip/end", json={
             "trip_id": f"TEST-TRIP-LIFECYCLE-{os.getpid()}",
@@ -837,7 +883,7 @@ class TestAuthenticationAndSecurity:
             json={
                 "anomaly_type": "pothole",
                 "severity": "high",
-                "latitude": 12.97111,
+                "latitude": 12.97111 + ((int(time.time() * 100) % 50) * 0.001),
                 "longitude": 77.59111,
                 "description": "Auto-flag workflow test"
             }
@@ -861,6 +907,7 @@ class TestAuthenticationAndSecurity:
         assert emp_ver.status_code == 200
         assert emp_ver.json()["status"] == "verified"
         assert emp_ver.json()["verified_by"] == "Ops Console Employee"
+        self.client.post(f"/api/anomalies/{flag_anom['anomaly_id']}/resolve")
 
 
 class TestRewardsAndCouponsMarketplace:

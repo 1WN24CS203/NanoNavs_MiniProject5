@@ -577,7 +577,8 @@ def init_db():
         speed_kmh REAL DEFAULT 0.0,
         heading REAL DEFAULT 0.0,
         trip_id TEXT,
-        updated_at REAL NOT NULL
+        updated_at REAL NOT NULL,
+        meta_json TEXT
     );
     """)
 
@@ -585,6 +586,7 @@ def init_db():
     _safe_add_column(cursor, "anomalies", "updated_at", "REAL DEFAULT 0")
     _safe_add_column(cursor, "anomalies", "verified_by", "TEXT")
     _safe_add_column(cursor, "anomalies", "verified_at", "REAL")
+    _safe_add_column(cursor, "active_drivers", "meta_json", "TEXT")
     _safe_add_column(cursor, "users", "last_latitude", "REAL")
     _safe_add_column(cursor, "users", "last_longitude", "REAL")
     _safe_add_column(cursor, "users", "last_seen_at", "REAL")
@@ -733,8 +735,10 @@ def upsert_active_driver(
     heading: float = 0.0,
     name: Optional[str] = None,
     trip_id: Optional[str] = None,
+    extra_details: Optional[dict] = None,
 ) -> dict:
-    """Persist and return a live mobile driver's real-time location."""
+    """Persist and return a live mobile collector's real-time location, identity, and sensor details."""
+    import json
     now = time.time()
     driver_name = name or (f"Driver {user_id[:6]}" if user_id else "Mobile Driver")
     doc = {
@@ -747,6 +751,12 @@ def upsert_active_driver(
         "trip_id": trip_id or "",
         "updated_at": now,
     }
+    clean_extra = {}
+    if isinstance(extra_details, dict):
+        for k, v in extra_details.items():
+            if v is not None:
+                clean_extra[k] = v
+                doc[k] = v
 
     mdb = get_mongo_db()
     if mdb is not None:
@@ -756,12 +766,13 @@ def upsert_active_driver(
         except Exception as e:
             print(f"[NanoNavs DB] MongoDB upsert_active_driver error: {e}")
 
+    meta_str = json.dumps(clean_extra) if clean_extra else "{}"
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute(
         """
-        INSERT INTO active_drivers (user_id, name, latitude, longitude, speed_kmh, heading, trip_id, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO active_drivers (user_id, name, latitude, longitude, speed_kmh, heading, trip_id, updated_at, meta_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
             name = excluded.name,
             latitude = excluded.latitude,
@@ -769,9 +780,10 @@ def upsert_active_driver(
             speed_kmh = excluded.speed_kmh,
             heading = excluded.heading,
             trip_id = excluded.trip_id,
-            updated_at = excluded.updated_at
+            updated_at = excluded.updated_at,
+            meta_json = excluded.meta_json
         """,
-        (user_id, driver_name, doc["latitude"], doc["longitude"], doc["speed_kmh"], doc["heading"], doc["trip_id"], now),
+        (user_id, driver_name, doc["latitude"], doc["longitude"], doc["speed_kmh"], doc["heading"], doc["trip_id"], now, meta_str),
     )
     conn.commit()
     conn.close()
@@ -795,7 +807,8 @@ def remove_active_driver(user_id: str):
 
 
 def get_active_drivers(max_age_sec: float = 120.0) -> List[dict]:
-    """Return active drivers seen within max_age_sec."""
+    """Return active collectors seen within max_age_sec with full real-time details."""
+    import json
     cutoff = time.time() - max_age_sec
 
     mdb = get_mongo_db()
@@ -809,7 +822,19 @@ def get_active_drivers(max_age_sec: float = 120.0) -> List[dict]:
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM active_drivers WHERE updated_at >= ? ORDER BY updated_at DESC", (cutoff,))
-    rows = [dict(r) for r in cursor.fetchall()]
+    rows = []
+    for r in cursor.fetchall():
+        d = dict(r)
+        raw_meta = d.pop("meta_json", None)
+        if raw_meta:
+            try:
+                parsed = json.loads(raw_meta)
+                if isinstance(parsed, dict):
+                    for k, v in parsed.items():
+                        d.setdefault(k, v)
+            except Exception:
+                pass
+        rows.append(d)
     conn.close()
     return rows
 

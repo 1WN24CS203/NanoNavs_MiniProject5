@@ -456,6 +456,11 @@ async function startTrip() {
   mobileState.tripActive = true;
   mobileState.tripId = `TRIP-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
   mobileState.startTime = Date.now();
+  mobileState.warmupUntil = Date.now() + 4000; // 4s sensor baseline settling (no fake start spikes)
+  mobileState.gravityEst = null;
+  mobileState.lastRealMotionTime = 0;
+  mobileState.lastAutoFlagTime = 0;
+  mobileState.lastGyro = { x: 0, y: 0, z: 0 };
   mobileState.packetsStreamed = 0;
   mobileState.anomaliesDetected = 0;
   mobileState.detectedAnomaliesList = [];
@@ -467,15 +472,16 @@ async function startTrip() {
   document.getElementById('btn-trip-text').innerText = 'END TRIP';
   document.getElementById('btn-trip-icon').setAttribute('data-lucide', 'square');
   document.getElementById('btn-mobile-flag').disabled = false;
-  document.getElementById('cockpit-mode-label').innerText = 'Active Telemetry Stream';
+  document.getElementById('cockpit-mode-label').innerText = 'Calibrating Sensors (4s)...';
   const bgBanner = document.getElementById('mobile-bg-keepalive-banner');
   if (bgBanner) bgBanner.style.display = 'flex';
   if (window.lucide) window.lucide.createIcons();
 
-  // Background keepalive, worker heartbeat & wake-lock
+  // Background keepalive, worker reset/heartbeat & wake-lock
   acquireWakeLock();
   if (window.keepAliveEngine) window.keepAliveEngine.start();
   if (mobileState.sensorWorker) {
+    mobileState.sensorWorker.postMessage({ type: 'CONFIG', payload: { reset: true, warmupFrames: 8 } });
     mobileState.sensorWorker.postMessage({ type: 'START_HEARTBEAT' });
   }
   persistMobileTripState();
@@ -483,75 +489,39 @@ async function startTrip() {
   // Start hardware sensors
   startHardwareSensors();
 
-  // Start continuous 10Hz edge streaming loop (fallback sensor synthesis when stationary/testing)
-  let tickCount = 0;
+  // Real-state telemetry keepalive (never fabricates fake speeds, GPS jumps, or fake bumps)
   mobileState.edgeLoopTimer = setInterval(() => {
     if (!mobileState.tripActive) {
       clearInterval(mobileState.edgeLoopTimer);
       return;
     }
-    tickCount++;
 
-    const timeSinceRealMotion = Date.now() - mobileState.lastRealMotionTime;
-    // If real device motion hasn't fired in > 1200ms (testing indoors or stationary on desk)
-    if (timeSinceRealMotion > 1200) {
-      const targetSpeed = 44 + Math.sin(tickCount * 0.1) * 3;
-      mobileState.currentSpeed = Math.round(targetSpeed);
-      document.getElementById('mobile-hud-speed').innerText = mobileState.currentSpeed;
-
-      let zG = 1.0 + (Math.sin(tickCount * 0.45) * 0.04) + ((Math.random() - 0.5) * 0.04);
-      let isBump = false;
-
-      // Hazard occurrence every 160 ticks (~16s)
-      if (tickCount > 25 && tickCount % 160 === 0) {
-        zG = 1.76 + Math.random() * 0.22;
-        isBump = true;
-      }
-
-      const xG = (Math.random() - 0.5) * 0.05;
-      const yG = (Math.random() - 0.5) * 0.05;
-
-      mobileState.lastGyro = {
-        x: (Math.random() - 0.5) * 0.06,
-        y: (Math.random() - 0.5) * 0.06,
-        z: (Math.random() - 0.5) * 0.04
-      };
-      document.getElementById('mobile-hud-gyro').innerText = '0.07';
-
-      // Advance GPS position forward along heading
-      const latDelta = 0.000010;
-      const lonDelta = 0.000008;
-      mobileState.lastGps.lat += latDelta;
-      mobileState.lastGps.lon += lonDelta;
-      mobileState.lastGps.speed = mobileState.currentSpeed;
-
-      const bearing = calculateBearing(
-        mobileState.lastGps.lat - latDelta,
-        mobileState.lastGps.lon - lonDelta,
-        mobileState.lastGps.lat,
-        mobileState.lastGps.lon
-      );
-      mobileState.lastHeading = bearing;
-
-      updateMobileVehicleMarker(mobileState.lastGps.lat, mobileState.lastGps.lon, bearing);
-      if (mobileState.miniMap) {
-        mobileState.miniMap.panTo([mobileState.lastGps.lat, mobileState.lastGps.lon], { animate: true, duration: 0.1 });
-      }
-
-      updateOscilloscope(zG);
-
-      const db = isBump ? 88 : 68 + Math.round(Math.random() * 4);
-      document.getElementById('mobile-hud-db').innerText = `${db} dB`;
-
-      dispatchSensorPacket(xG, yG, zG, db);
+    const now = Date.now();
+    const modeLabel = document.getElementById('cockpit-mode-label');
+    if (now < (mobileState.warmupUntil || 0)) {
+      if (modeLabel) modeLabel.innerText = 'Calibrating Sensors (Hold Steady)...';
+      return;
     }
-  }, 100);
+
+    const timeSinceRealMotion = now - (mobileState.lastRealMotionTime || 0);
+    // If browser throttled/paused devicemotion briefly, stream neutral 1.0g keepalive with REAL speed/GPS
+    if (timeSinceRealMotion > 1500) {
+      document.getElementById('mobile-hud-speed').innerText = mobileState.currentSpeed || 0;
+      const zG = 1.0;
+      updateOscilloscope(zG);
+      dispatchSensorPacket(0.0, 0.0, zG, 66);
+    }
+  }, 1000);
 
   // Notify backend
   try {
+    const startHeaders = { 'Content-Type': 'application/json' };
+    if (mobileState.token && mobileState.token !== 'guest_token') {
+      startHeaders['Authorization'] = `Bearer ${mobileState.token}`;
+    }
     await fetch('/api/trip/start', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: startHeaders,
       body: JSON.stringify({
         trip_id: mobileState.tripId,
         user_id: mobileState.user ? mobileState.user.user_id : 'guest_driver',
@@ -597,9 +567,13 @@ async function stopTrip() {
   const distanceKm = Math.max(0.2, (mobileState.currentSpeed * (durationSec / 3600)));
 
   try {
+    const endHeaders = { 'Content-Type': 'application/json' };
+    if (mobileState.token && mobileState.token !== 'guest_token') {
+      endHeaders['Authorization'] = `Bearer ${mobileState.token}`;
+    }
     const res = await fetch('/api/trip/end', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: endHeaders,
       body: JSON.stringify({
         trip_id: mobileState.tripId,
         user_id: mobileState.user ? mobileState.user.user_id : 'guest_driver',
@@ -694,13 +668,33 @@ function stopHardwareSensors() {
 function onDeviceMotion(e) {
   if (!mobileState.tripActive) return;
 
-  mobileState.lastRealMotionTime = Date.now();
+  const now = Date.now();
+  mobileState.lastRealMotionTime = now;
 
-  // 1. Prefer linear acceleration without gravity if supported by hardware IMU
-  const lin = e.acceleration;
-  const hasLinear = lin && (lin.x !== null || lin.y !== null || lin.z !== null);
+  // 1. Read angular velocity (rad/s) from hardware rotationRate (deg/s -> rad/s), NOT static compass angle
+  const rot = e.rotationRate;
+  if (rot && (rot.alpha !== null || rot.beta !== null || rot.gamma !== null)) {
+    mobileState.lastGyro = {
+      x: ((rot.beta || 0) * Math.PI) / 180,
+      y: ((rot.gamma || 0) * Math.PI) / 180,
+      z: ((rot.alpha || 0) * Math.PI) / 180
+    };
+  } else {
+    mobileState.lastGyro = { x: 0, y: 0, z: 0 };
+  }
 
-  // 2. Raw total acceleration (includes static orientation gravity)
+  const gyroMag = Math.sqrt(
+    mobileState.lastGyro.x ** 2 + mobileState.lastGyro.y ** 2 + mobileState.lastGyro.z ** 2
+  );
+  const gyroEl = document.getElementById('mobile-hud-gyro');
+  if (gyroEl) gyroEl.innerText = gyroMag.toFixed(2);
+
+  const banner = document.getElementById('mobile-guard-alert');
+  if (banner) {
+    banner.style.display = gyroMag >= 3.2 ? 'flex' : 'none';
+  }
+
+  // 2. Consistent gravity-aligned Earth-vertical projection from accelerationIncludingGravity
   const raw = e.accelerationIncludingGravity || e.acceleration;
   if (!raw) return;
 
@@ -708,57 +702,47 @@ function onDeviceMotion(e) {
   const rawY = (raw.y || 0) / 9.80665;
   const rawZ = raw.z !== undefined && raw.z !== null ? raw.z / 9.80665 : 1.0;
 
-  // 3. Adaptive gravity orientation tracker (alpha = 0.94)
-  // Decouples static phone tilt (e.g. resting in bed, propped on dashboard, or pocket bend)
   if (!mobileState.gravityEst) {
     mobileState.gravityEst = { x: rawX, y: rawY, z: rawZ };
   } else {
-    mobileState.gravityEst.x = 0.94 * mobileState.gravityEst.x + 0.06 * rawX;
-    mobileState.gravityEst.y = 0.94 * mobileState.gravityEst.y + 0.06 * rawY;
-    mobileState.gravityEst.z = 0.94 * mobileState.gravityEst.z + 0.06 * rawZ;
+    mobileState.gravityEst.x = 0.96 * mobileState.gravityEst.x + 0.04 * rawX;
+    mobileState.gravityEst.y = 0.96 * mobileState.gravityEst.y + 0.04 * rawY;
+    mobileState.gravityEst.z = 0.96 * mobileState.gravityEst.z + 0.04 * rawZ;
   }
 
-  // 4. Extract true dynamic vertical shock deviation
-  let dynX = 0, dynY = 0, dynZ = 0;
-  if (hasLinear && (Math.abs(lin.x) > 0.02 || Math.abs(lin.y) > 0.02 || Math.abs(lin.z) > 0.02)) {
-    dynX = (lin.x || 0) / 9.80665;
-    dynY = (lin.y || 0) / 9.80665;
-    dynZ = (lin.z || 0) / 9.80665;
-  } else {
-    dynX = rawX - mobileState.gravityEst.x;
-    dynY = rawY - mobileState.gravityEst.y;
-    dynZ = rawZ - mobileState.gravityEst.z;
+  const dynX = rawX - mobileState.gravityEst.x;
+  const dynY = rawY - mobileState.gravityEst.y;
+  const dynZ = rawZ - mobileState.gravityEst.z;
+
+  // Project 3D dynamic shock onto Earth-vertical gravity unit vector so tilted/pocket phones read accurately
+  const gNorm = Math.sqrt(
+    mobileState.gravityEst.x ** 2 +
+    mobileState.gravityEst.y ** 2 +
+    mobileState.gravityEst.z ** 2
+  ) || 1.0;
+  const gx = mobileState.gravityEst.x / gNorm;
+  const gy = mobileState.gravityEst.y / gNorm;
+  const gz = mobileState.gravityEst.z / gNorm;
+  const verticalShockG = dynX * gx + dynY * gy + dynZ * gz;
+
+  // During startup 4s calibration warmup, stabilize gravity without triggering false impacts
+  if (now < (mobileState.warmupUntil || 0)) {
+    updateOscilloscope(1.0);
+    return;
   }
 
-  // Baseline vertical G (1.0g resting baseline + dynamic road shock)
-  // If phone is lying or bent statically in bed, dynZ is 0.00g and effectiveZG stays rock-solid at 1.00g
-  const effectiveZG = 1.0 + dynZ;
-
+  const effectiveZG = 1.0 + verticalShockG;
   mobileState.lastMotion = { x: dynX, y: dynY, z: effectiveZG };
   updateOscilloscope(effectiveZG);
-  dispatchSensorPacket(dynX, dynY, effectiveZG);
+
+  // Bypass 150ms frame throttle when a genuine road impact occurs so server never misses short shocks
+  const isImpactSample = Math.abs(verticalShockG) >= 0.20;
+  dispatchSensorPacket(dynX, dynY, effectiveZG, undefined, isImpactSample);
 }
 
 function onDeviceOrientation(e) {
+  // Heading reference only — NEVER use static compass orientation angles as gyroscope angular velocity
   if (!mobileState.tripActive) return;
-  mobileState.lastGyro = {
-    x: ((e.beta || 0) * Math.PI) / 180,
-    y: ((e.gamma || 0) * Math.PI) / 180,
-    z: ((e.alpha || 0) * Math.PI) / 180
-  };
-
-  const gyroMag = Math.sqrt(
-    mobileState.lastGyro.x ** 2 + mobileState.lastGyro.y ** 2 + mobileState.lastGyro.z ** 2
-  );
-  document.getElementById('mobile-hud-gyro').innerText = gyroMag.toFixed(2);
-
-  // Phone-Handling Guard indicator
-  const banner = document.getElementById('mobile-guard-alert');
-  if (gyroMag >= 2.5) {
-    banner.style.display = 'flex';
-  } else {
-    banner.style.display = 'none';
-  }
 }
 
 function onGeolocationUpdate(pos) {
@@ -843,11 +827,17 @@ function onGeolocationUpdate(pos) {
 
 // ── Sensor Packet Dispatcher (Edge Streamer) ────────────────────────────────
 
-function dispatchSensorPacket(xG, yG, zG, forcedDb) {
+function dispatchSensorPacket(xG, yG, zG, forcedDb, forceSend = false) {
   mobileState.lastAccel = { x: xG, y: yG, z: zG };
   const timestamp = Date.now() / 1000;
   const acoustic = getAcousticReading();
   const dbVal = forcedDb !== undefined ? forcedDb : (acoustic ? acoustic.decibel_level : 68);
+  const nowMs = Date.now();
+  const sensorState = document.hidden
+    ? 'Background Collecting'
+    : (nowMs < (mobileState.warmupUntil || 0)
+      ? 'Calibrating'
+      : ((mobileState.currentSpeed || 0) >= 15 ? 'Active Streaming' : 'Standby (<15 km/h)'));
 
   const frame = {
     trip_id: mobileState.tripId,
@@ -866,7 +856,12 @@ function dispatchSensorPacket(xG, yG, zG, forcedDb) {
     gyro_z: mobileState.lastGyro.z,
     speed_kmh: mobileState.currentSpeed,
     decibel_level: dbVal,
-    dominant_frequency_hz: acoustic ? acoustic.dominant_frequency_hz : 120
+    dominant_frequency_hz: acoustic ? acoustic.dominant_frequency_hz : 120,
+    route_name: 'Mobile Smartphone Telemetry',
+    packets_count: mobileState.packetsStreamed + 1,
+    anomalies_count: mobileState.anomaliesDetected || 0,
+    distance_km: parseFloat((mobileState.tripDistanceKm || 0).toFixed(2)),
+    sensor_state: sensorState
   };
 
   // Pass to Web Worker
@@ -875,25 +870,27 @@ function dispatchSensorPacket(xG, yG, zG, forcedDb) {
   }
 
   // Update HUD
-  const impactDev = Math.abs(zG - 1.0);
   document.getElementById('mobile-hud-g').innerText = `${zG.toFixed(2)}g`;
 
-  // Stream packet to server throttled to ~150ms (conserve bandwidth)
-  const now = Date.now();
-  if (!mobileState.lastFrameSendTime || (now - mobileState.lastFrameSendTime) >= 150) {
-    mobileState.lastFrameSendTime = now;
+  // Stream packet to server throttled to ~150ms unless a road impact sample forces immediate dispatch
+  if (forceSend || !mobileState.lastFrameSendTime || (nowMs - mobileState.lastFrameSendTime) >= 150) {
+    mobileState.lastFrameSendTime = nowMs;
     mobileState.packetsStreamed++;
     document.getElementById('mobile-packets-label').innerText = `${mobileState.packetsStreamed} pkts streamed`;
-    
+
     streamPacketToServer(frame);
   }
 }
 
 async function streamPacketToServer(frame) {
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (mobileState.token && mobileState.token !== 'guest_token') {
+      headers['Authorization'] = `Bearer ${mobileState.token}`;
+    }
     const res = await fetch('/api/trip/frame', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(frame),
       keepalive: true
     });
@@ -1510,36 +1507,12 @@ function initWorker() {
         const p = e.data.payload;
         if (!p || mobileState.currentSpeed < 15.0) return;
         const now = Date.now();
-        // Auto-flag immediately to server if server /api/trip/frame didn't already log one in last 2s
-        if (!mobileState.lastAutoFlagTime || (now - mobileState.lastAutoFlagTime) >= 2500) {
-          mobileState.lastAutoFlagTime = now;
-          try {
-            const headers = { 'Content-Type': 'application/json' };
-            if (mobileState.token && mobileState.token !== 'guest_token') {
-              headers['Authorization'] = `Bearer ${mobileState.token}`;
-            }
-            const res = await fetch('/api/anomalies/report', {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({
-                anomaly_type: p.anomaly_type || 'pothole',
-                severity: p.severity || 'moderate',
-                latitude: p.latitude || mobileState.lastGps.lat,
-                longitude: p.longitude || mobileState.lastGps.lon,
-                user_id: mobileState.user ? mobileState.user.user_id : 'guest_driver',
-                description: `Auto-flagged by sensor worker (${p.peak_vertical_g || 0}g)`
-              })
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.anomaly) {
-                handleServerAnomaly(data.anomaly);
-                return;
-              }
-            }
-          } catch (err) {}
+        if (now < (mobileState.warmupUntil || 0)) return;
+        // Stream spike straight to /api/trip/frame so server AnomalyDetector scores severity authoritatively
+        if (!mobileState.lastFrameSendTime || (now - mobileState.lastFrameSendTime) >= 120) {
+          const acc = mobileState.lastAccel || { x: 0.0, y: 0.0, z: 1.0 + (p.peak_vertical_g || 0) };
+          dispatchSensorPacket(acc.x, acc.y, acc.z, p.peak_acoustic_db, true);
         }
-        handleServerAnomaly(p);
       } else if (e.data.type === 'HEARTBEAT_TICK') {
         if (!mobileState.tripActive) return;
         const now = Date.now();
@@ -1621,7 +1594,7 @@ function registerServiceWorker() {
       refreshing = true;
       window.location.reload();
     });
-    navigator.serviceWorker.register('/sw.js?v=5.1.0')
+    navigator.serviceWorker.register('/sw.js?v=5.2.0')
       .then((reg) => {
         reg.update();
         reg.addEventListener('updatefound', () => {
@@ -1629,7 +1602,7 @@ function registerServiceWorker() {
           if (newWorker) {
             newWorker.addEventListener('statechange', () => {
               if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                showMobileToast('New update v5.1 detected, applying...');
+                showMobileToast('New update v5.2 detected, applying...');
                 setTimeout(() => window.location.reload(true), 1000);
               }
             });

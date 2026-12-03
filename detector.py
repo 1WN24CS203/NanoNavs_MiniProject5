@@ -42,11 +42,16 @@ FREQ_CRACK_LOW = 100.0
 FREQ_CRACK_HIGH = 300.0
 FREQ_DEBRIS_LOW = 500.0
 
-# Speed-based sensitivity adjustment
-SPEED_AMPLIFICATION_FACTOR = 0.02  # Per km/h above 30
+# Speed-based sensitivity adjustment (calibrated gently so highway/bus speeds don't inflate severity)
+SPEED_AMPLIFICATION_FACTOR = 0.008  # Per km/h above 30 (capped at 1.30x)
+MAX_SPEED_AMPLIFICATION = 1.30
 
-# Phone-Handling Guard threshold (angular velocity from Review 2 Slide 11)
-THRESHOLD_PHONE_HANDLING_OMEGA = 2.5  # rad/s sudden rotation indicates handling
+# Phone-Handling Guard thresholds (Slide 11/13):
+# - Immediate spike reject at >= 3.4 rad/s (sharp phone pickup/shake)
+# - Sustained reject if >= 3 recent frames in window stay >= 2.5 rad/s
+# Prevents brief 1-2 frame bus chassis lurches (2.5-3.3 rad/s) from wiping out a bus route.
+THRESHOLD_PHONE_HANDLING_SPIKE_OMEGA = 3.4
+THRESHOLD_PHONE_HANDLING_OMEGA = 2.5
 
 
 class AnomalyDetector:
@@ -64,6 +69,7 @@ class AnomalyDetector:
         enable_acoustic: bool = True,
         enable_handling_guard: bool = True,
         min_speed_kmh: float = 15.0,
+        warmup_frames: int = 0,
     ):
         """
         Args:
@@ -72,16 +78,19 @@ class AnomalyDetector:
             enable_acoustic: Whether to use acoustic data for fusion.
             enable_handling_guard: Whether to reject false spikes from phone movements.
             min_speed_kmh: Minimum vehicle speed required for valid road events (default 15 km/h).
+            warmup_frames: Initial settling frames ignored on live trip start (prevents tap/mount spikes).
         """
         self.window_size = window_size
         self.min_confidence = min_confidence
         self.enable_acoustic = enable_acoustic
         self.enable_handling_guard = enable_handling_guard
         self.min_speed_kmh = min_speed_kmh
+        self.warmup_frames = warmup_frames
+        self._frames_seen = 0
         self._window: List[SensorFrame] = []
         self._detections: List[DetectedAnomaly] = []
         self._cooldown_frames = 0
-        self._gravity_est_z = 1.0
+        self._gravity_est_z = None
 
     def process_frame(self, frame: SensorFrame) -> Optional[DetectedAnomaly]:
         """
@@ -89,9 +98,17 @@ class AnomalyDetector:
 
         Returns a DetectedAnomaly if one is found, or None.
         """
+        self._frames_seen += 1
+        if self._gravity_est_z is None and frame.accelerometer:
+            self._gravity_est_z = frame.accelerometer.z
+
         self._window.append(frame)
         if len(self._window) > self.window_size:
             self._window.pop(0)
+
+        # Startup calibration warmup prevents false flags when user taps Start Trip or mounts phone
+        if self._frames_seen <= self.warmup_frames:
+            return None
 
         # Cooldown prevents double-triggering on the same physical event
         if self._cooldown_frames > 0:
@@ -123,7 +140,8 @@ class AnomalyDetector:
         self._window.clear()
         self._detections.clear()
         self._cooldown_frames = 0
-        self._gravity_est_z = 1.0
+        self._frames_seen = 0
+        self._gravity_est_z = None
 
     def _analyse_window(self, current_frame: SensorFrame) -> Optional[DetectedAnomaly]:
         """
@@ -146,11 +164,19 @@ class AnomalyDetector:
         if current_frame.vehicle_speed_kmh < self.min_speed_kmh:
             return None
 
-        # Gate 3: Phone-Handling Guard (Review 2 Slide 11)
+        # Gate 3: Phone-Handling Guard (Review 2 Slide 11 & bus-safe hysteresis)
         if self.enable_handling_guard and current_frame.gyroscope:
-            if current_frame.gyroscope.angular_speed >= THRESHOLD_PHONE_HANDLING_OMEGA:
-                # Discard sudden orientation or rotation spikes from user handling
+            omega_now = current_frame.gyroscope.angular_speed
+            if omega_now >= THRESHOLD_PHONE_HANDLING_SPIKE_OMEGA:
+                # Discard sharp phone pickup/rotation spikes
                 return None
+            if omega_now >= THRESHOLD_PHONE_HANDLING_OMEGA:
+                high_rot_count = sum(
+                    1 for f in self._window
+                    if f.gyroscope and f.gyroscope.angular_speed >= THRESHOLD_PHONE_HANDLING_OMEGA
+                )
+                if high_rot_count >= 3:
+                    return None
 
         # Gate 4: GPS Quality (hdop must not exceed hard limit)
         if current_frame.gps and current_frame.gps.hdop > 15.0:
@@ -164,16 +190,22 @@ class AnomalyDetector:
         G = 1.0  # All hard gates passed
 
         accel = current_frame.accelerometer
-        v_mag = accel.vertical_magnitude
+        # Decouple slight axis tilt: blend vertical deviation with 3D lateral shock when tilted
+        dyn_z = accel.vertical_magnitude
+        dyn_3d = math.sqrt((accel.x ** 2) + (accel.y ** 2) + (dyn_z ** 2))
+        v_mag = max(dyn_z, 0.72 * dyn_3d)
 
         # Compute window statistics for baseline comparison
         window_z_values = [f.accelerometer.z for f in self._window]
         baseline_std = statistics.stdev(window_z_values) if len(window_z_values) > 1 else 0.0
 
-        # Speed-adjusted sensitivity
+        # Calibrated speed-adjusted sensitivity (capped to prevent high-speed inflation)
         speed_factor = 1.0
         if current_frame.vehicle_speed_kmh > 30:
-            speed_factor = 1.0 + (current_frame.vehicle_speed_kmh - 30) * SPEED_AMPLIFICATION_FACTOR
+            speed_factor = min(
+                MAX_SPEED_AMPLIFICATION,
+                1.0 + (current_frame.vehicle_speed_kmh - 30) * SPEED_AMPLIFICATION_FACTOR,
+            )
 
         adjusted_v_mag = v_mag * speed_factor
 
@@ -367,21 +399,23 @@ class AnomalyDetector:
     def _classify_severity(
         self, anomaly_type: AnomalyType, v_mag: float, confidence: float
     ) -> SeverityLevel:
-        """Determine severity level from anomaly type, magnitude, and confidence."""
+        """Determine calibrated severity level so ordinary bumps are not over-marked critical."""
         if anomaly_type == AnomalyType.POTHOLE:
-            if v_mag >= 0.8 and confidence >= 0.8:
+            if v_mag >= 1.05 and confidence >= 0.80:
                 return SeverityLevel.CRITICAL
-            elif v_mag >= 0.6:
+            elif v_mag >= 0.72:
                 return SeverityLevel.HIGH
             else:
                 return SeverityLevel.MODERATE
         elif anomaly_type in (AnomalyType.SPEED_BUMP, AnomalyType.SURFACE_DEPRESSION):
-            if v_mag >= 0.5:
+            if v_mag >= 0.78:
+                return SeverityLevel.HIGH
+            elif v_mag >= 0.45:
                 return SeverityLevel.MODERATE
             else:
                 return SeverityLevel.LOW
         elif anomaly_type == AnomalyType.CRACK:
-            if v_mag >= 0.3:
+            if v_mag >= 0.30:
                 return SeverityLevel.MODERATE
             else:
                 return SeverityLevel.LOW

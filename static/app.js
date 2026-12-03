@@ -13,7 +13,7 @@
 // ── Application State ────────────────────────────────────────────────────────
 
 const consoleState = {
-  token: localStorage.getItem('nanonavs_token') || null,
+  token: localStorage.getItem('nanonavs_emp_token') || null,
   user: null,
   
   // Leaflet map & layers
@@ -69,7 +69,8 @@ let dockControlsBound = false;
 
 async function handleConsoleLogout() {
   const tok = consoleState.token;
-  localStorage.removeItem('nanonavs_token');
+  localStorage.removeItem('nanonavs_emp_token');
+  localStorage.removeItem('nanonavs_emp_user');
   consoleState.token = null;
   consoleState.user = null;
 
@@ -116,28 +117,45 @@ async function initConsoleAuth() {
 
   bindConsoleLogoutButton();
 
-  // Verify existing session token
+  // Verify existing employee session token (isolated from mobile driver token key)
   if (consoleState.token) {
     try {
-      const res = await fetch('/api/auth/me', {
-        headers: { 'Authorization': `Bearer ${consoleState.token}` }
+      const res = await fetch(`/api/auth/me?_t=${Date.now()}`, {
+        headers: { 'Authorization': `Bearer ${consoleState.token}` },
+        cache: 'no-store'
       });
       if (res.ok) {
         const data = await res.json();
         const role = (data.user && data.user.role ? String(data.user.role).toLowerCase() : '');
         if (data.user && (role === 'admin' || role === 'staff' || role === 'employee')) {
+          localStorage.setItem('nanonavs_emp_user', JSON.stringify(data.user));
           setConsoleSession(data.user);
           return;
         }
-        // Reject driver tokens from entering the server employee console
-        localStorage.removeItem('nanonavs_token');
+        // Reject non-employee tokens from entering the server employee console
+        localStorage.removeItem('nanonavs_emp_token');
+        localStorage.removeItem('nanonavs_emp_user');
         consoleState.token = null;
       } else if (res.status === 401 || res.status === 403) {
-        localStorage.removeItem('nanonavs_token');
+        localStorage.removeItem('nanonavs_emp_token');
+        localStorage.removeItem('nanonavs_emp_user');
         consoleState.token = null;
+      } else {
+        const cached = localStorage.getItem('nanonavs_emp_user');
+        if (cached) {
+          setConsoleSession(JSON.parse(cached));
+          return;
+        }
       }
     } catch (e) {
       console.warn('Session verification fallback:', e);
+      try {
+        const cached = localStorage.getItem('nanonavs_emp_user');
+        if (cached) {
+          setConsoleSession(JSON.parse(cached));
+          return;
+        }
+      } catch (err) {}
     }
   }
 
@@ -182,6 +200,8 @@ function setupGateEventListeners() {
   const loginTab = document.getElementById('gate-login-tab');
   const signupTab = document.getElementById('gate-signup-tab');
   const nameWrap = document.getElementById('gate-name-wrap');
+  const emailWrap = document.getElementById('gate-email-wrap');
+  const idLbl = document.getElementById('gate-identity-lbl');
   const submitBtn = document.getElementById('btn-gate-submit');
   const errBox = document.getElementById('gate-error');
   const pwdRulesEl = document.getElementById('gate-password-rules');
@@ -201,7 +221,9 @@ function setupGateEventListeners() {
     isSignup = false;
     loginTab.classList.add('active');
     signupTab.classList.remove('active');
-    nameWrap.style.display = 'none';
+    if (nameWrap) nameWrap.style.display = 'none';
+    if (emailWrap) emailWrap.style.display = 'none';
+    if (idLbl) idLbl.innerText = 'Username or Email';
     if (pwdRulesEl) pwdRulesEl.style.display = 'none';
     if (errBox) errBox.style.display = 'none';
     submitBtn.innerText = 'Enter Platform Console';
@@ -212,7 +234,9 @@ function setupGateEventListeners() {
     isSignup = true;
     signupTab.classList.add('active');
     loginTab.classList.remove('active');
-    nameWrap.style.display = 'block';
+    if (nameWrap) nameWrap.style.display = 'block';
+    if (emailWrap) emailWrap.style.display = 'block';
+    if (idLbl) idLbl.innerText = 'Choose Employee Username';
     if (pwdRulesEl) pwdRulesEl.style.display = 'block';
     if (errBox) errBox.style.display = 'none';
     submitBtn.innerText = 'Create Console Account';
@@ -239,7 +263,9 @@ function setupGateEventListeners() {
       isSignup = false;
       loginTab.classList.add('active');
       signupTab.classList.remove('active');
-      nameWrap.style.display = 'none';
+      if (nameWrap) nameWrap.style.display = 'none';
+      if (emailWrap) emailWrap.style.display = 'none';
+      if (idLbl) idLbl.innerText = 'Username or Email';
       if (pwdRulesEl) pwdRulesEl.style.display = 'none';
       document.getElementById('gate-identity').value = 'admin';
       document.getElementById('gate-password').value = 'admin123';
@@ -267,22 +293,28 @@ function setupGateEventListeners() {
           return;
         }
         const fullName = document.getElementById('gate-fullname').value.trim();
+        const emailInput = document.getElementById('gate-email');
+        const rawEmail = emailInput ? emailInput.value.trim() : '';
+        const cleanUsername = identity.includes('@') && !rawEmail ? identity.split('@')[0] : identity;
+        const finalEmail = rawEmail || (identity.includes('@') ? identity : `${cleanUsername}@nanonavs.internal`);
         const res = await fetch('/api/auth/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            username: identity,
-            email: identity.includes('@') ? identity : `${identity}@nanonavs.internal`,
+            username: cleanUsername,
+            email: finalEmail,
             password: password,
-            full_name: fullName || 'Console Engineer',
+            full_name: fullName || cleanUsername || 'Console Engineer',
             role: 'staff'
           })
         });
         const data = await res.json();
         if (res.ok && data.token) {
-          localStorage.setItem('nanonavs_token', data.token);
+          localStorage.setItem('nanonavs_emp_token', data.token);
+          localStorage.setItem('nanonavs_emp_user', JSON.stringify(data.user));
           consoleState.token = data.token;
           setConsoleSession(data.user);
+          showToast(`Employee account saved (${data.user.username})!`);
         } else {
           errBox.innerText = data.detail || 'Account registration failed.';
           errBox.style.display = 'block';
@@ -299,7 +331,8 @@ function setupGateEventListeners() {
         });
         const data = await res.json();
         if (res.ok && data.token) {
-          localStorage.setItem('nanonavs_token', data.token);
+          localStorage.setItem('nanonavs_emp_token', data.token);
+          localStorage.setItem('nanonavs_emp_user', JSON.stringify(data.user));
           consoleState.token = data.token;
           setConsoleSession(data.user);
         } else {
@@ -895,6 +928,13 @@ async function fetchActiveFleetDrivers() {
   }
 }
 
+function formatDurationShort(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}m ${rem < 10 ? '0' : ''}${rem}s`;
+}
+
 function renderFleetRadarList() {
   const container = document.getElementById('dock-fleet-list');
   const drivers = consoleState.drivers;
@@ -904,20 +944,49 @@ function renderFleetRadarList() {
     return;
   }
 
-  container.innerHTML = drivers.map((d) => `
-    <div class="dock-fleet-item">
-      <div style="display:flex; align-items:center; justify-content:space-between;">
-        <span style="font-weight:600; color:#fff; font-size:0.8rem;">${d.name || d.user_id}</span>
-        <span class="role-badge" style="background:rgba(16,185,129,0.15); color:#34d399;">STREAMING</span>
+  const nowSec = Date.now() / 1000;
+  container.innerHTML = drivers.map((d) => {
+    const agoSec = Math.max(0, Math.round(nowSec - (d.updated_at || nowSec)));
+    const agoLabel = agoSec <= 2 ? 'Just now' : `${agoSec}s ago`;
+    const elapsedSec = d.started_at ? Math.max(0, nowSec - d.started_at) : 0;
+    const stateTxt = (d.sensor_state || ((d.speed_kmh || 0) >= 15 ? 'Active Streaming' : 'Standby')).toUpperCase();
+    const isActiveStream = (d.speed_kmh || 0) >= 15 || stateTxt.includes('BACKGROUND') || stateTxt.includes('STREAM');
+    const stateBg = isActiveStream ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)';
+    const stateColor = isActiveStream ? '#34d399' : '#fbbf24';
+    const userHandle = d.username ? `@${d.username}` : d.user_id;
+    const emailStr = d.email ? ` • ${d.email}` : '';
+    const vG = d.vertical_g !== undefined ? `${Number(d.vertical_g).toFixed(2)}g` : '--';
+    const gyro = d.gyro_rad_s !== undefined ? `${Number(d.gyro_rad_s).toFixed(2)} rad/s` : '--';
+    const db = d.acoustic_db !== undefined ? `${Math.round(d.acoustic_db)} dB` : '--';
+
+    return `
+      <div class="dock-fleet-item collector-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+          <div>
+            <div style="font-weight:700; color:#fff; font-size:0.82rem;">${d.name || d.user_id}</div>
+            <div style="font-size:0.68rem; color:var(--foreground-muted);">${userHandle}${emailStr} • <span style="color:#fbbf24;">🪙 ${d.points_balance ?? 0} pts</span></div>
+          </div>
+          <span class="role-badge" style="background:${stateBg}; color:${stateColor};">${stateTxt}</span>
+        </div>
+
+        <div class="collector-details-grid">
+          <div><span>Trip</span><strong>${d.trip_id || '--'}</strong></div>
+          <div><span>Duration</span><strong>${d.started_at ? formatDurationShort(elapsedSec) : agoLabel}</strong></div>
+          <div><span>Packets</span><strong>${d.packets_count ?? '--'} pkts</strong></div>
+          <div><span>Flagged</span><strong>${d.anomalies_count ?? 0} hazards</strong></div>
+          <div><span>Speed / Hdg</span><strong>${Math.round(d.speed_kmh || 0)} km/h • ${Math.round(d.heading || 0)}°</strong></div>
+          <div><span>Vertical G / Audio</span><strong>${vG} • ${db}</strong></div>
+          <div><span>Gyroscope</span><strong>${gyro}</strong></div>
+          <div><span>Distance</span><strong>${Number(d.distance_km || 0).toFixed(2)} km</strong></div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.67rem; font-family:var(--font-mono); color:var(--accent-cyan); margin-top:6px;">
+          <span>GPS: ${d.latitude ? d.latitude.toFixed(5) : '--'}° N, ${d.longitude ? d.longitude.toFixed(5) : '--'}° E</span>
+          <span style="color:var(--foreground-dim);">Updated ${agoLabel}</span>
+        </div>
       </div>
-      <div style="font-size:0.72rem; color:var(--foreground-muted); margin-top:4px;">
-        Speed: <strong>${Math.round(d.speed_kmh || 0)} km/h</strong> • Heading: ${Math.round(d.heading || 0)}°
-      </div>
-      <div style="font-size:0.68rem; font-family:var(--font-mono); color:var(--accent-cyan); margin-top:2px;">
-        GPS: ${d.latitude ? d.latitude.toFixed(5) : '--'}° N, ${d.longitude ? d.longitude.toFixed(5) : '--'}° E
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 function renderFleetMarkersOnMap() {
@@ -935,6 +1004,16 @@ function renderFleetMarkersOnMap() {
     const { user_id, latitude, longitude, speed_kmh, heading, name } = driver;
     if (!latitude || !longitude) return;
     const normHeading = Math.round(heading || 0);
+    const popupHtml = `
+      <div style="font-size:12px;line-height:1.45;">
+        <strong>${name || user_id}</strong> ${driver.username ? `(@${driver.username})` : ''}<br>
+        ${driver.email ? `Email: ${driver.email}<br>` : ''}
+        Trip: <code>${driver.trip_id || '--'}</code><br>
+        State: <strong>${driver.sensor_state || 'Live'}</strong><br>
+        Speed: <strong>${Math.round(speed_kmh || 0)} km/h</strong> | Impact: ${driver.vertical_g !== undefined ? Number(driver.vertical_g).toFixed(2) + 'g' : '--'}<br>
+        Packets: ${driver.packets_count ?? '--'} | Flagged: ${driver.anomalies_count ?? 0}
+      </div>
+    `;
 
     if (!consoleState.peerMarkers[user_id]) {
       const icon = L.divIcon({
@@ -948,11 +1027,11 @@ function renderFleetMarkersOnMap() {
         iconAnchor: [14, 14]
       });
       const marker = L.marker([latitude, longitude], { icon }).addTo(consoleState.peerDriversGroup);
-      marker.bindPopup(`<strong>${name || user_id}</strong><br>Speed: ${Math.round(speed_kmh || 0)} km/h`);
+      marker.bindPopup(popupHtml);
       consoleState.peerMarkers[user_id] = marker;
     } else {
       consoleState.peerMarkers[user_id].setLatLng([latitude, longitude]);
-      consoleState.peerMarkers[user_id].setPopupContent(`<strong>${name || user_id}</strong><br>Speed: ${Math.round(speed_kmh || 0)} km/h`);
+      consoleState.peerMarkers[user_id].setPopupContent(popupHtml);
       const el = consoleState.peerMarkers[user_id].getElement();
       if (el) {
         const ptr = el.querySelector('.nav-vehicle-pointer');

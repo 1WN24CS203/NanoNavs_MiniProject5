@@ -8,27 +8,33 @@
 
 const THRESHOLD_POTHOLE_G = 0.45;
 const THRESHOLD_SPEED_BUMP_G = 0.30;
-const THRESHOLD_CRACK_G = 0.20;
-const THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR = 0.18; // Discard engine rumble and chassis idle hum (< 0.18g)
-const THRESHOLD_PHONE_HANDLING_OMEGA = 2.5; // rad/s (~143 deg/s)
+const THRESHOLD_CRACK_G = 0.18;
+const THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR = 0.15; // Discard engine rumble and chassis idle hum
+const THRESHOLD_PHONE_HANDLING_SPIKE_OMEGA = 3.4; // Immediate reject on sharp pickup/shake
+const THRESHOLD_PHONE_HANDLING_OMEGA = 2.5; // Sustained >=3 frames indicates handling, allows bus lurch
+const SPEED_AMPLIFICATION_FACTOR = 0.008;
+const MAX_SPEED_AMPLIFICATION = 1.30;
 const SPEED_PEDESTRIAN_MAX_KMH = 12.0; // Walking & running occur below 12 km/h
 
 let windowBuffer = [];
 let windowSize = 5;
 let cooldownFrames = 0;
+let warmupRemaining = 8; // Ignore initial settling frames at trip start
 let enableHandlingGuard = true;
-let gravityTracker = { x: 0, y: 0, z: 1.0 };
+let gravityTracker = null; // Initialized from first real sensor frame
 let heartbeatTimer = null;
 
 self.onmessage = function (e) {
   const { type, payload } = e.data;
 
   if (type === 'CONFIG') {
-    if (payload.windowSize) windowSize = payload.windowSize;
-    if (payload.enableHandlingGuard !== undefined) enableHandlingGuard = payload.enableHandlingGuard;
-    if (payload.reset) {
+    if (payload && payload.windowSize) windowSize = payload.windowSize;
+    if (payload && payload.enableHandlingGuard !== undefined) enableHandlingGuard = payload.enableHandlingGuard;
+    if (payload && payload.reset) {
       windowBuffer = [];
       cooldownFrames = 0;
+      gravityTracker = null;
+      warmupRemaining = (payload.warmupFrames !== undefined) ? payload.warmupFrames : 8;
     }
   } else if (type === 'PROCESS_FRAME') {
     const frame = payload;
@@ -79,9 +85,28 @@ function normalizeFrame(raw) {
 
 function processSensorFrame(rawFrame) {
   const frame = normalizeFrame(rawFrame);
+
+  // Initialize gravity baseline from first real sample so resting phone tilt never creates fake spikes
+  const ax = frame.accelerometer.x || 0;
+  const ay = frame.accelerometer.y || 0;
+  const az = frame.accelerometer.z !== undefined ? frame.accelerometer.z : 1.0;
+  if (!gravityTracker) {
+    gravityTracker = { x: ax, y: ay, z: az };
+  } else {
+    gravityTracker.x = 0.94 * gravityTracker.x + 0.06 * ax;
+    gravityTracker.y = 0.94 * gravityTracker.y + 0.06 * ay;
+    gravityTracker.z = 0.94 * gravityTracker.z + 0.06 * az;
+  }
+
   windowBuffer.push(frame);
   if (windowBuffer.length > windowSize) {
     windowBuffer.shift();
+  }
+
+  // Startup calibration warmup: ignore tap/pocket-settling frames right after Start Trip
+  if (warmupRemaining > 0) {
+    warmupRemaining--;
+    return;
   }
 
   // Manage detection cooldown
@@ -99,11 +124,19 @@ function processSensorFrame(rawFrame) {
     return;
   }
 
-  // 2. Phone-Handling Guard (Review 2 Slide 11)
+  // 2. Phone-Handling Guard (Review 2 Slide 11 with bus-safe hysteresis)
   const gyro = frame.gyroscope;
   if (enableHandlingGuard && gyro) {
     const angularSpeed = Math.sqrt(gyro.x * gyro.x + gyro.y * gyro.y + gyro.z * gyro.z);
+    let highRotFrames = 0;
     if (angularSpeed >= THRESHOLD_PHONE_HANDLING_OMEGA) {
+      highRotFrames = windowBuffer.filter((f) => {
+        if (!f.gyroscope) return false;
+        const w = Math.sqrt((f.gyroscope.x || 0) ** 2 + (f.gyroscope.y || 0) ** 2 + (f.gyroscope.z || 0) ** 2);
+        return w >= THRESHOLD_PHONE_HANDLING_OMEGA;
+      }).length;
+    }
+    if (angularSpeed >= THRESHOLD_PHONE_HANDLING_SPIKE_OMEGA || (angularSpeed >= THRESHOLD_PHONE_HANDLING_OMEGA && highRotFrames >= 3)) {
       self.postMessage({
         type: 'PHONE_HANDLING_DETECTED',
         payload: { angularSpeed, timestamp: frame.timestamp }
@@ -121,54 +154,58 @@ function processSensorFrame(rawFrame) {
     return;
   }
 
-  // 4. Dynamic acceleration decoupled from static phone orientation tilt / bend
-  const ax = frame.accelerometer.x || 0;
-  const ay = frame.accelerometer.y || 0;
-  const az = frame.accelerometer.z !== undefined ? frame.accelerometer.z : 1.0;
-
-  gravityTracker.x = 0.94 * gravityTracker.x + 0.06 * ax;
-  gravityTracker.y = 0.94 * gravityTracker.y + 0.06 * ay;
-  gravityTracker.z = 0.94 * gravityTracker.z + 0.06 * az;
-
-  // Dynamic vertical shock (cancels static phone resting tilt)
-  const dynZ = az - gravityTracker.z;
-  const vMag = Math.abs(dynZ);
+  // 4. Gravity-decoupled dynamic shock (already aligned by mobile.js or raw IMU)
+  const dynX = ax - gravityTracker.x;
+  const dynY = ay - gravityTracker.y;
+  const dynZ = Math.abs(az - gravityTracker.z);
+  const dyn3d = Math.sqrt(dynX * dynX + dynY * dynY + dynZ * dynZ);
+  const vMag = Math.max(dynZ, 0.72 * dyn3d);
 
   // 5. Vehicle Vibration Noise Gate (Engine rumble and chassis idle hum)
   if (vMag < THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR) {
     return; // Normal vehicle vibration floor — ignore
   }
 
-  // Speed-adjusted sensitivity factor
+  // Calibrated speed-adjusted sensitivity factor matching server detector.py
   let speedFactor = 1.0;
   if (frame.speed_kmh > 30) {
-    speedFactor = 1.0 + (frame.speed_kmh - 30) * 0.02;
+    speedFactor = Math.min(MAX_SPEED_AMPLIFICATION, 1.0 + (frame.speed_kmh - 30) * SPEED_AMPLIFICATION_FACTOR);
   }
   const adjustedVMag = vMag * speedFactor;
 
   let anomalyType = null;
-  let baseConfidence = 0.0;
+  let sAcc = 0.0;
 
   if (adjustedVMag >= THRESHOLD_POTHOLE_G) {
     anomalyType = 'pothole';
-    baseConfidence = Math.min(0.6 + (adjustedVMag - THRESHOLD_POTHOLE_G) * 1.5, 0.95);
+    sAcc = Math.min(1.0, 0.65 + (adjustedVMag - THRESHOLD_POTHOLE_G) * 1.2);
   } else if (adjustedVMag >= THRESHOLD_SPEED_BUMP_G) {
     anomalyType = isSymmetricBump() ? 'speed_bump' : 'surface_depression';
-    baseConfidence = Math.min(0.5 + (adjustedVMag - THRESHOLD_SPEED_BUMP_G) * 2.0, 0.90);
+    sAcc = Math.min(0.92, 0.55 + (adjustedVMag - THRESHOLD_SPEED_BUMP_G) * 1.5);
   } else if (adjustedVMag >= THRESHOLD_CRACK_G) {
     anomalyType = 'crack';
-    baseConfidence = Math.min(0.4 + (adjustedVMag - THRESHOLD_CRACK_G) * 1.8, 0.80);
+    sAcc = Math.min(0.85, 0.45 + (adjustedVMag - THRESHOLD_CRACK_G) * 1.5);
   }
 
+  // Approximate Slide 13 multi-factor confidence so client matches server severity
+  const omega = gyro ? Math.sqrt((gyro.x || 0) ** 2 + (gyro.y || 0) ** 2 + (gyro.z || 0) ** 2) : 0;
+  const sGyro = (omega >= 0.05 && omega <= 1.8) ? 0.88 : (omega < 0.05 ? 0.55 : 0.35);
+  const sCtx = Math.min(1.0, Math.max(0.4, (frame.speed_kmh || 0) / 45.0));
+  const baseConfidence = Math.min(0.99, 0.35 * sAcc + 0.15 * sGyro + 0.15 * sCtx + 0.10 * 0.90 + 0.10 * 0.70 + 0.15 * 0.55);
+
   if (anomalyType && baseConfidence >= 0.4) {
-    // Determine severity
+    // Calibrated severity matching server detector.py (not marking every bump critical)
     let severity = 'low';
     if (anomalyType === 'pothole') {
-      if (adjustedVMag >= 0.8 && baseConfidence >= 0.75) severity = 'critical';
-      else if (adjustedVMag >= 0.6) severity = 'high';
+      if (adjustedVMag >= 1.05 && baseConfidence >= 0.80) severity = 'critical';
+      else if (adjustedVMag >= 0.72) severity = 'high';
       else severity = 'moderate';
-    } else if (adjustedVMag >= 0.5) {
-      severity = 'moderate';
+    } else if (anomalyType === 'speed_bump' || anomalyType === 'surface_depression') {
+      if (adjustedVMag >= 0.78) severity = 'high';
+      else if (adjustedVMag >= 0.45) severity = 'moderate';
+      else severity = 'low';
+    } else if (anomalyType === 'crack') {
+      severity = adjustedVMag >= 0.30 ? 'moderate' : 'low';
     }
 
     const anomaly = {

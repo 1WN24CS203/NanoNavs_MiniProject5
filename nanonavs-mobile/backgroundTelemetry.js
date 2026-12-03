@@ -11,7 +11,8 @@ const STORAGE_QUEUE_KEY = '@nanonavs_pending_frames';
 const STORAGE_SERVER_KEY = '@nanonavs_server_url';
 const MAX_QUEUED_FRAMES = 500;
 const FRAME_THROTTLE_MS = 250;
-const PHONE_HANDLING_OMEGA_THRESHOLD = 2.5; // rad/s
+const CALIBRATION_WARMUP_MS = 4000;
+const PHONE_HANDLING_OMEGA_THRESHOLD = 3.2; // rad/s (~183 deg/s) allows normal bus sway
 const MIN_VEHICLE_SPEED_KMH = 15.0;
 
 // ── Module-Level Headless Telemetry State ────────────────────────────────────
@@ -39,7 +40,7 @@ let telemetryState = {
   lastUpdateTs: null,
 };
 
-let gravityEst = { x: 0, y: 0, z: 1.0 };
+let gravityEst = null;
 let latestAccel = { x: 0, y: 0, z: 1.0 };
 let latestGyro = { x: 0, y: 0, z: 0 };
 let accelSub = null;
@@ -321,6 +322,11 @@ function buildCurrentFrame(gpsOverride) {
     speed_kmh: telemetryState.speed,
     decibel_level: telemetryState.acousticDb,
     dominant_frequency_hz: 120,
+    route_name: 'Expo Mobile Background Telemetry',
+    packets_count: telemetryState.packetsStreamed + 1,
+    anomalies_count: telemetryState.hazardsCount || 0,
+    distance_km: telemetryState.tripDistanceKm || 0,
+    sensor_state: telemetryState.backgroundMode === 'background_service' ? 'Background Service' : 'Expo Foreground',
   };
 }
 
@@ -335,29 +341,44 @@ function startImuListeners() {
       const ay = data.y || 0;
       const az = data.z !== undefined ? data.z : 1.0;
 
-      // Adaptive gravity filter to decouple static tilt
-      gravityEst.x = 0.94 * gravityEst.x + 0.06 * ax;
-      gravityEst.y = 0.94 * gravityEst.y + 0.06 * ay;
-      gravityEst.z = 0.94 * gravityEst.z + 0.06 * az;
+      // Initialize gravity from first real reading so tilted phones never spike on trip start
+      if (!gravityEst) {
+        gravityEst = { x: ax, y: ay, z: az };
+      } else {
+        gravityEst.x = 0.96 * gravityEst.x + 0.04 * ax;
+        gravityEst.y = 0.96 * gravityEst.y + 0.04 * ay;
+        gravityEst.z = 0.96 * gravityEst.z + 0.04 * az;
+      }
 
+      const dynX = ax - gravityEst.x;
+      const dynY = ay - gravityEst.y;
       const dynZ = az - gravityEst.z;
-      const effectiveZ = parseFloat((1.0 + dynZ).toFixed(3));
+
+      // Earth-vertical gravity-aligned shock projection (captures tilted/pocket bumps accurately)
+      const gNorm = Math.sqrt(gravityEst.x ** 2 + gravityEst.y ** 2 + gravityEst.z ** 2) || 1.0;
+      const verticalShockG =
+        dynX * (gravityEst.x / gNorm) +
+        dynY * (gravityEst.y / gNorm) +
+        dynZ * (gravityEst.z / gNorm);
+
+      const now = Date.now();
+      const inWarmup = telemetryState.startTime && (now - telemetryState.startTime) < CALIBRATION_WARMUP_MS;
+      const effectiveZ = inWarmup ? 1.0 : parseFloat((1.0 + verticalShockG).toFixed(3));
 
       latestAccel = {
-        x: parseFloat((ax - gravityEst.x).toFixed(3)),
-        y: parseFloat((ay - gravityEst.y).toFixed(3)),
+        x: inWarmup ? 0.0 : parseFloat(dynX.toFixed(3)),
+        y: inWarmup ? 0.0 : parseFloat(dynY.toFixed(3)),
         z: effectiveZ,
       };
       telemetryState.verticalG = parseFloat(effectiveZ.toFixed(2));
-      telemetryState.acousticDb = 66 + Math.round(Math.min(24, Math.abs(dynZ) * 35));
+      telemetryState.acousticDb = 66 + Math.round(Math.min(24, Math.abs(inWarmup ? 0 : verticalShockG) * 35));
 
-      // Dispatch high-impact or periodic telemetry frame while driving
-      const now = Date.now();
-      const shockMag = Math.abs(dynZ);
+      // Stream live telemetry continuously (never mute whole bus route on gyro alerts; server evaluates per-frame)
+      const shockMag = inWarmup ? 0 : Math.abs(verticalShockG);
       const shouldDispatch =
         telemetryState.tripActive &&
-        !telemetryState.handlingAlert &&
-        ((shockMag >= 0.18 && now - lastSentMs >= FRAME_THROTTLE_MS) ||
+        !inWarmup &&
+        ((shockMag >= 0.20 && now - lastSentMs >= FRAME_THROTTLE_MS) ||
           now - lastSentMs >= 1000);
 
       if (shouldDispatch) {
@@ -489,6 +510,9 @@ export async function startBackgroundTrip({ userId = 'guest_driver', serverUrl }
   }
 
   const tripId = `EXP-${Date.now().toString(36).toUpperCase()}`;
+  gravityEst = null;
+  latestAccel = { x: 0, y: 0, z: 1.0 };
+  latestGyro = { x: 0, y: 0, z: 0 };
   telemetryState = {
     ...telemetryState,
     tripActive: true,

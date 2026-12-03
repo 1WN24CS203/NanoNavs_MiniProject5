@@ -216,6 +216,11 @@ class FrameDataRequest(BaseModel):
     speed_kmh: float = 0.0
     decibel_level: Optional[float] = 0.0
     dominant_frequency_hz: Optional[float] = 0.0
+    route_name: Optional[str] = None
+    packets_count: Optional[int] = None
+    anomalies_count: Optional[int] = None
+    distance_km: Optional[float] = None
+    sensor_state: Optional[str] = None
 
 
 class DriverLocationRequest(BaseModel):
@@ -226,6 +231,8 @@ class DriverLocationRequest(BaseModel):
     speed_kmh: float = 0.0
     heading: float = 0.0
     trip_id: Optional[str] = ""
+    route_name: Optional[str] = None
+    sensor_state: Optional[str] = None
 
 
 class EndTripRequest(BaseModel):
@@ -389,7 +396,22 @@ async def update_driver_location_rest(req: DriverLocationRequest, request: Reque
     """REST endpoint for real-time driver GPS tracking and user location calibration."""
     auth_user = extract_current_user(request)
     uid = auth_user["user_id"] if auth_user else req.user_id
-    dname = (auth_user.get("full_name") or auth_user.get("username")) if auth_user else req.name
+    user_profile = auth_user or (database.get_user_by_id(uid) if uid else None)
+    dname = (
+        (user_profile.get("full_name") or user_profile.get("username"))
+        if user_profile else req.name
+    )
+
+    extra_details = {
+        "username": user_profile.get("username") if user_profile else None,
+        "email": user_profile.get("email") if user_profile else None,
+        "role": user_profile.get("role", "driver") if user_profile else "driver",
+        "points_balance": user_profile.get("points_balance", 0) if user_profile else 0,
+        "km_driven_total": user_profile.get("km_driven", 0.0) if user_profile else 0.0,
+        "anomalies_total": user_profile.get("anomalies_reported", 0) if user_profile else 0,
+        "route_name": req.route_name or "Live Location Ping",
+        "sensor_state": req.sensor_state or ("Active Telemetry" if (req.speed_kmh or 0) >= 15 else "Standby (<15 km/h)"),
+    }
 
     driver_doc = database.upsert_active_driver(
         user_id=uid,
@@ -399,6 +421,7 @@ async def update_driver_location_rest(req: DriverLocationRequest, request: Reque
         heading=req.heading,
         name=dname,
         trip_id=req.trip_id or "",
+        extra_details=extra_details,
     )
     manager.active_drivers[uid] = driver_doc
     database.calibrate_user_telemetry(uid, latitude=req.latitude, longitude=req.longitude)
@@ -914,16 +937,19 @@ async def start_trip(req: StartTripRequest, request: Request):
     trip_id = req.trip_id
     auth_user = extract_current_user(request)
     uid = auth_user["user_id"] if auth_user else req.user_id
-    dname = (auth_user.get("full_name") or auth_user.get("username")) if auth_user else None
+    user_profile = auth_user or (database.get_user_by_id(uid) if uid else None)
+    dname = (user_profile.get("full_name") or user_profile.get("username")) if user_profile else None
 
     trip_detectors[trip_id] = AnomalyDetector(
         window_size=5,
-        min_confidence=0.4,
+        min_confidence=0.38,
         enable_acoustic=True,
         enable_handling_guard=True,
         min_speed_kmh=15.0,  # Strict vehicle driving speed gate (>= 15 km/h)
+        warmup_frames=5,     # Ignore startup tap/mount settling frames on live trips
     )
     trip_frames[trip_id] = []
+    start_ts = time.time()
     trip_metadata[trip_id] = {
         "trip_id": trip_id,
         "user_id": uid,
@@ -933,12 +959,27 @@ async def start_trip(req: StartTripRequest, request: Request):
         "start_lon": req.start_lon,
         "end_lat": req.end_lat,
         "end_lon": req.end_lon,
-        "start_time": time.time(),
+        "start_time": start_ts,
         "last_loc_broadcast": 0.0,
+        "packets_count": 0,
         "anomalies": [],
     }
 
     if req.start_lat and req.start_lon:
+        extra_details = {
+            "username": user_profile.get("username") if user_profile else None,
+            "email": user_profile.get("email") if user_profile else None,
+            "role": user_profile.get("role", "driver") if user_profile else "driver",
+            "points_balance": user_profile.get("points_balance", 0) if user_profile else 0,
+            "km_driven_total": user_profile.get("km_driven", 0.0) if user_profile else 0.0,
+            "anomalies_total": user_profile.get("anomalies_reported", 0) if user_profile else 0,
+            "route_name": req.route_name or "Mobile Road Telemetry",
+            "started_at": start_ts,
+            "packets_count": 0,
+            "anomalies_count": 0,
+            "distance_km": 0.0,
+            "sensor_state": "Calibrating Sensors",
+        }
         driver_doc = database.upsert_active_driver(
             user_id=uid,
             latitude=req.start_lat,
@@ -947,6 +988,7 @@ async def start_trip(req: StartTripRequest, request: Request):
             heading=0.0,
             name=dname,
             trip_id=trip_id,
+            extra_details=extra_details,
         )
         manager.active_drivers[uid] = driver_doc
         database.calibrate_user_telemetry(uid, latitude=req.start_lat, longitude=req.start_lon)
@@ -977,14 +1019,16 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
     trip_id = req.trip_id
     detector = trip_detectors.get(trip_id)
     if not detector:
-        detector = AnomalyDetector(window_size=5, min_confidence=0.4, enable_handling_guard=True, min_speed_kmh=15.0)
+        detector = AnomalyDetector(window_size=5, min_confidence=0.38, enable_handling_guard=True, min_speed_kmh=15.0)
         trip_detectors[trip_id] = detector
         trip_frames[trip_id] = []
         trip_metadata[trip_id] = {
             "trip_id": trip_id,
             "user_id": req.user_id or "guest_driver",
             "driver_name": req.driver_name,
+            "route_name": req.route_name or "Mobile Telemetry",
             "anomalies": [],
+            "packets_count": 0,
             "start_time": time.time(),
             "last_loc_broadcast": 0.0,
         }
@@ -992,15 +1036,39 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
     meta = trip_metadata[trip_id]
     auth_user = extract_current_user(request)
     uid = (auth_user["user_id"] if auth_user else None) or req.user_id or meta.get("user_id") or "guest_driver"
+    user_profile = auth_user or (database.get_user_by_id(uid) if uid else None)
     dname = (
-        (auth_user.get("full_name") or auth_user.get("username")) if auth_user else None
+        (user_profile.get("full_name") or user_profile.get("username"))
+        if user_profile else None
     ) or req.driver_name or meta.get("driver_name")
     meta["user_id"] = uid
     if dname:
         meta["driver_name"] = dname
+    if req.route_name:
+        meta["route_name"] = req.route_name
+    meta["packets_count"] = max(meta.get("packets_count", 0) + 1, req.packets_count or 0)
 
-    # Always update real-time driver position on server & database (even if stationary < 15 km/h)
+    # Always update real-time collector identity, location & sensor snapshot on server & DB
     now = time.time()
+    gyro_omega = round(math.sqrt((req.gyro_x or 0.0) ** 2 + (req.gyro_y or 0.0) ** 2 + (req.gyro_z or 0.0) ** 2), 2)
+    extra_details = {
+        "username": user_profile.get("username") if user_profile else None,
+        "email": user_profile.get("email") if user_profile else None,
+        "role": user_profile.get("role", "driver") if user_profile else "driver",
+        "points_balance": user_profile.get("points_balance", 0) if user_profile else 0,
+        "km_driven_total": user_profile.get("km_driven", 0.0) if user_profile else 0.0,
+        "anomalies_total": user_profile.get("anomalies_reported", 0) if user_profile else 0,
+        "route_name": meta.get("route_name") or req.route_name or "Mobile Road Telemetry",
+        "started_at": meta.get("start_time", now),
+        "packets_count": meta["packets_count"],
+        "anomalies_count": max(len(meta.get("anomalies", [])), req.anomalies_count or 0),
+        "distance_km": round(float(req.distance_km or 0.0), 2),
+        "altitude_m": round(float(req.altitude_m or 0.0), 1),
+        "vertical_g": round(float(req.accel_z), 2),
+        "gyro_rad_s": gyro_omega,
+        "acoustic_db": round(float(req.decibel_level or 0.0), 1),
+        "sensor_state": req.sensor_state or ("Active Streaming" if req.speed_kmh >= 15.0 else "Standby (<15 km/h)"),
+    }
     if req.latitude and req.longitude:
         driver_doc = database.upsert_active_driver(
             user_id=uid,
@@ -1010,6 +1078,7 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
             heading=req.heading or 0.0,
             name=dname,
             trip_id=trip_id,
+            extra_details=extra_details,
         )
         manager.active_drivers[uid] = driver_doc
         if now - meta.get("last_loc_broadcast", 0.0) >= 1.0:

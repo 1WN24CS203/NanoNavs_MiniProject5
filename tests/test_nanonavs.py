@@ -1124,36 +1124,30 @@ class TestStatisticalAveragingAndSeparateUI:
         assert driver_resp.status_code == 200
         assert "NanoNavs Driver" in driver_resp.text
 
-        # 2. Dedicated Platform Console Routes (/console, /civic and /admin)
-        civic_resp = self.client.get("/civic")
-        assert civic_resp.status_code == 200
-        assert "NanoNavs" in civic_resp.text and "Console" in civic_resp.text
+        # 2. Predictable Server Console routes must return 404 (hidden unless exact link known)
+        for hidden_path in ("/console", "/civic", "/admin", "/pc", "/static/index.html", "/index.html"):
+            hidden_resp = self.client.get(hidden_path)
+            assert hidden_resp.status_code == 404, f"{hidden_path} unexpectedly exposed!"
 
-        admin_resp = self.client.get("/admin")
-        assert admin_resp.status_code == 200
-        assert "NanoNavs" in admin_resp.text and "Console" in admin_resp.text
+        # 3. Exact unlisted Server Console route serves Platform Console
+        import server as srv_mod
+        secret_resp = self.client.get(srv_mod.SERVER_CONSOLE_ROUTE)
+        assert secret_resp.status_code == 200
+        assert "NanoNavs" in secret_resp.text and "Console" in secret_resp.text
 
-        # 3. Smart Vercel Device Separation Gateway on /
-        # Mobile User-Agent -> routes to Driver Rig
+        # 4. Public / and overrides (?view=desktop) NEVER expose the server console
         mob_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
-        smart_mob_resp = self.client.get("/", headers={"user-agent": mob_ua})
-        assert smart_mob_resp.status_code == 200
-        assert "NanoNavs Driver" in smart_mob_resp.text
-
-        # Desktop User-Agent -> routes to Platform Console
         desk_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
-        smart_desk_resp = self.client.get("/", headers={"user-agent": desk_ua})
-        assert smart_desk_resp.status_code == 200
-        assert "NanoNavs" in smart_desk_resp.text and "Console" in smart_desk_resp.text
-
-        # Explicit query parameter overrides
-        forced_mob = self.client.get("/?view=mobile")
-        assert forced_mob.status_code == 200
-        assert "NanoNavs Driver" in forced_mob.text
-
-        forced_desk = self.client.get("/?view=desktop", headers={"user-agent": mob_ua})
-        assert forced_desk.status_code == 200
-        assert "NanoNavs" in forced_desk.text and "Console" in forced_desk.text
+        for url, hdrs in [
+            ("/", {"user-agent": mob_ua}),
+            ("/", {"user-agent": desk_ua}),
+            ("/?view=mobile", {}),
+            ("/?view=desktop", {"user-agent": desk_ua}),
+        ]:
+            pub_resp = self.client.get(url, headers=hdrs)
+            assert pub_resp.status_code == 200
+            assert "NanoNavs Driver" in pub_resp.text
+            assert "PLATFORM DATA CONSOLE" not in pub_resp.text
 
         # 4. Active fleet drivers endpoint
         drivers_resp = self.client.get("/api/drivers")

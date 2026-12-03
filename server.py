@@ -1520,82 +1520,50 @@ _candidate_static_dirs = [
 ]
 STATIC_DIR = next((d for d in _candidate_static_dirs if os.path.isdir(d)), None)
 
+_raw_console_route = (os.getenv("SERVER_CONSOLE_ROUTE") or os.getenv("NANONAVS_CONSOLE_PATH") or "/ops-brain-7x9k2m").strip()
+SERVER_CONSOLE_ROUTE = "/" + _raw_console_route.lstrip("/")
+
 if STATIC_DIR:
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-    def is_mobile_request(request: Request) -> bool:
-        """
-        Detects whether an incoming request on Vercel is from a mobile phone
-        or requested with explicit mobile override.
-        """
-        # 1. Deployment environment variable override takes highest priority
-        app_mode = os.getenv("NANONAVS_APP_MODE", "").lower()
-        if app_mode in ("mobile", "driver"):
-            return True
-        if app_mode in ("civic", "brain", "desktop"):
-            return False
-
-        # 2. Query parameter override (?view=mobile or ?view=desktop)
-        view = request.query_params.get("view", "").lower()
-        if view == "mobile":
-            return True
-        if view in ("desktop", "civic", "pc"):
-            return False
-
-        # 3. User-Agent heuristic detection
-        ua = request.headers.get("user-agent", "").lower()
-        mobile_tokens = [
-            "mobile",
-            "android",
-            "iphone",
-            "ipod",
-            "blackberry",
-            "opera mini",
-            "iemobile",
-            "windows phone"
-        ]
-        return any(t in ua for t in mobile_tokens)
-
     NO_CACHE_HEADERS = {
         "Cache-Control": "no-cache, no-store, must-revalidate",
         "Pragma": "no-cache",
         "Expires": "0",
     }
 
-    @app.get("/")
-    async def serve_root(request: Request):
-        """
-        Intelligent Vercel Root Gateway:
-        - When a driver opens on mobile:
-          automatically routes to the Driver Edge Telemetry Rig (mobile.html)
-        - When an employee or engineer opens on desktop:
-          serves the Platform Data & Engineering Console (index.html)
-        """
-        if is_mobile_request(request):
-            mobile_file = os.path.join(STATIC_DIR, "mobile.html")
-            if os.path.exists(mobile_file):
-                return FileResponse(mobile_file, headers=NO_CACHE_HEADERS)
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
+    @app.get("/static/index.html")
+    @app.get("/index.html")
+    async def block_direct_console_static():
+        """Block direct guessing of static index.html outside the unlisted server console route."""
+        raise HTTPException(status_code=404, detail="Not Found")
 
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/")
     @app.get("/mobile")
     @app.get("/driver")
-    async def serve_mobile():
-        """Dedicated Mobile Driver Rig route on Vercel."""
+    async def serve_public_driver_app():
+        """
+        Public entry routes (/, /mobile, /driver) ALWAYS serve the Driver App.
+        The Server Console is strictly unlisted and only reachable via exact SERVER_CONSOLE_ROUTE.
+        """
         mobile_file = os.path.join(STATIC_DIR, "mobile.html")
         if os.path.exists(mobile_file):
             return FileResponse(mobile_file, headers=NO_CACHE_HEADERS)
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
+        raise HTTPException(status_code=404, detail="Not Found")
 
     @app.get("/console")
     @app.get("/civic")
     @app.get("/admin")
     @app.get("/pc")
-    async def serve_civic():
-        """Dedicated Platform Data Console route on Vercel (disabled when NANONAVS_APP_MODE=mobile)."""
+    async def hide_legacy_console_paths():
+        """Legacy predictable console paths are disabled (404) so the server portal stays hidden."""
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    @app.get(SERVER_CONSOLE_ROUTE)
+    async def serve_private_server_console():
+        """Secret unlisted Server Employee Console accessible only with the exact configured route."""
         if os.getenv("NANONAVS_APP_MODE", "").lower() in ("mobile", "driver"):
-            mobile_file = os.path.join(STATIC_DIR, "mobile.html")
-            if os.path.exists(mobile_file):
-                return FileResponse(mobile_file, headers=NO_CACHE_HEADERS)
+            raise HTTPException(status_code=404, detail="Not Found")
         return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
 
     @app.get("/download")
@@ -1665,9 +1633,8 @@ if __name__ == "__main__":
     local_ip = get_local_ip()
     print("=" * 70)
     print("🚀 NanoNavs Universal Road Intelligence Server Starting")
-    print(f"📡 Desktop / Local URL:  http://localhost:{port}")
-    print(f"📱 Mobile Phone URL:     http://{local_ip}:{port}")
-    print(f"🗺️ Universal Live Map:   http://{local_ip}:{port}/")
+    print(f"📱 Driver App URL:       http://{local_ip}:{port}/")
+    print(f"🔒 Secret Server URL:    http://localhost:{port}{SERVER_CONSOLE_ROUTE}")
     print(f"⚡ WebSocket Live Hub:   ws://{local_ip}:{port}/ws")
     print("=" * 70)
     uvicorn.run("server:app", host=host, port=port, reload=False)

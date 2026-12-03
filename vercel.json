@@ -12,11 +12,7 @@
       "dest": "api/index.py"
     },
     {
-      "src": "/(console|admin|pc|civic)",
-      "dest": "api/index.py"
-    },
-    {
-      "src": "/(download|expo)",
+      "src": "/(download|expo|download/apk)",
       "dest": "api/index.py"
     },
     {

@@ -181,12 +181,12 @@ function processSensorFrame(rawFrame) {
   let ambientMed = 0.06;
   let ambientP75 = 0.10;
   let hfJitter = 0.06;
-  if (baselineHistory.length >= 5) {
+  if (baselineHistory.length >= 3) {
     const sorted = [...baselineHistory].sort((a, b) => a - b);
     ambientMed = Math.min(0.30, Math.max(0.02, sorted[Math.floor(sorted.length / 2)]));
     ambientP75 = Math.min(0.42, Math.max(0.02, sorted[Math.floor(0.75 * (sorted.length - 1))]));
   }
-  if (oscHistory.length >= 5) {
+  if (oscHistory.length >= 3) {
     let diffSum = 0;
     for (let i = 1; i < oscHistory.length; i++) {
       diffSum += Math.abs(oscHistory[i] - oscHistory[i - 1]);
@@ -197,7 +197,7 @@ function processSensorFrame(rawFrame) {
   let suspensionGain = 1.24;
   let dynamicNoiseFloor = THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR;
   let excessNeeded = 0.18;
-  const isNoisyStiff = baselineHistory.length >= 5 && (
+  const isNoisyStiff = baselineHistory.length >= 3 && (
     ambientP75 >= 0.19 || (ambientP75 >= 0.14 && hfJitter >= 0.16)
   );
   if (isNoisyStiff) {

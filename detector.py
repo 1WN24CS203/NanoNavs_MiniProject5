@@ -229,18 +229,18 @@ class AnomalyDetector:
         ambient_med = 0.06
         ambient_p75 = 0.10
         hf_jitter = 0.06
-        if len(self._baseline_history) >= 5:
+        if len(self._baseline_history) >= 3:
             sorted_base = sorted(self._baseline_history)
             ambient_med = min(0.30, max(0.02, statistics.median(sorted_base)))
             ambient_p75 = min(0.42, max(0.02, sorted_base[int(0.75 * (len(sorted_base) - 1))]))
-        if len(self._osc_history) >= 5:
+        if len(self._osc_history) >= 3:
             recent_diffs = [
                 abs(self._osc_history[i] - self._osc_history[i - 1])
                 for i in range(1, len(self._osc_history))
             ]
             hf_jitter = sum(recent_diffs) / len(recent_diffs)
 
-        is_noisy_stiff = len(self._baseline_history) >= 5 and (
+        is_noisy_stiff = len(self._baseline_history) >= 3 and (
             ambient_p75 >= 0.19 or (ambient_p75 >= 0.14 and hf_jitter >= 0.16)
         )
         if is_noisy_stiff:

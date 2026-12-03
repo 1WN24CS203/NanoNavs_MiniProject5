@@ -25,11 +25,11 @@ from models import (
 
 # ── Detection thresholds (empirically calibrated) ────────────────────────────
 
-# Vertical G-force thresholds for anomaly classification
-THRESHOLD_POTHOLE_G = 0.45        # Strong downward jolt
-THRESHOLD_SPEED_BUMP_G = 0.30     # Moderate sustained bump
-THRESHOLD_CRACK_G = 0.18          # Minor surface irregularity
-THRESHOLD_NOISE_FLOOR_G = 0.15    # Below this, considered vehicle vibration / smooth road
+# Vertical G-force thresholds for anomaly classification (bike chatter vs damped bus tuned)
+THRESHOLD_POTHOLE_G = 0.50        # Clear structural pothole jolt
+THRESHOLD_SPEED_BUMP_G = 0.34     # Sustained road hump or distinct depression
+THRESHOLD_CRACK_G = 0.25          # Surface crack (above normal vehicle chatter)
+THRESHOLD_NOISE_FLOOR_G = 0.20    # Raw vehicle noise floor
 
 # Acoustic thresholds
 THRESHOLD_IMPACT_DB = 78.0        # Loud impact noise
@@ -42,9 +42,9 @@ FREQ_CRACK_LOW = 100.0
 FREQ_CRACK_HIGH = 300.0
 FREQ_DEBRIS_LOW = 500.0
 
-# Speed-based sensitivity adjustment (calibrated gently so highway/bus speeds don't inflate severity)
-SPEED_AMPLIFICATION_FACTOR = 0.008  # Per km/h above 30 (capped at 1.30x)
-MAX_SPEED_AMPLIFICATION = 1.30
+# Speed-based sensitivity adjustment (gentle cap prevents high-speed bike chatter inflation)
+SPEED_AMPLIFICATION_FACTOR = 0.005  # Per km/h above 30 (capped at 1.18x)
+MAX_SPEED_AMPLIFICATION = 1.18
 
 # Phone-Handling Guard thresholds (Slide 11/13):
 # - Immediate spike reject at >= 3.4 rad/s (sharp phone pickup/shake)
@@ -118,8 +118,8 @@ class AnomalyDetector:
             if len(self._osc_history) > 16:
                 self._osc_history.pop(0)
             az_dev = abs(frame.accelerometer.z - 1.0)
-            calm_mag = max(az_dev, 0.72 * math.sqrt(frame.accelerometer.x ** 2 + frame.accelerometer.y ** 2 + az_dev ** 2))
-            if calm_mag < 0.26:
+            calm_mag = max(az_dev, 0.52 * math.sqrt(frame.accelerometer.x ** 2 + frame.accelerometer.y ** 2 + az_dev ** 2))
+            if calm_mag < 0.45:
                 self._baseline_history.append(calm_mag)
                 if len(self._baseline_history) > 30:
                     self._baseline_history.pop(0)
@@ -218,25 +218,49 @@ class AnomalyDetector:
         G = 1.0  # All hard gates passed
 
         accel = current_frame.accelerometer
-        # Decouple slight axis tilt: blend vertical deviation with 3D lateral shock when tilted
+        # Decouple cornering lean on bikes while capturing tilted shocks reliably
         dyn_z = accel.vertical_magnitude
         dyn_3d = math.sqrt((accel.x ** 2) + (accel.y ** 2) + (dyn_z ** 2))
-        v_mag = max(dyn_z, 0.72 * dyn_3d)
+        v_mag = max(dyn_z, 0.52 * dyn_3d)
 
-        # Vehicle vibration & shock-absorber self-calibration
-        ambient_vib = 0.07
+        # Vehicle vibration & shock-absorber self-calibration:
+        # Differentiates spiky noisy suspension (bike/auto: high p75 or high-freq jitter)
+        # from heavily damped heavy vehicles (bus/car: smooth trace even with engine idle hum).
+        ambient_med = 0.06
+        ambient_p75 = 0.10
+        hf_jitter = 0.06
         if len(self._baseline_history) >= 5:
-            ambient_vib = min(0.24, max(0.05, statistics.median(self._baseline_history)))
-        if ambient_vib > 0.11:
-            # Stiff/noisy suspension (e.g., auto/bike/heavy truck idle): damp chatter & raise noise floor
-            suspension_gain = max(0.78, 1.0 - (ambient_vib - 0.10) * 1.4)
-            dynamic_noise_floor = max(THRESHOLD_NOISE_FLOOR_G, ambient_vib * 2.4)
-        else:
-            # Well-damped vehicle (bus/sedan shock absorbers): gently compensate attenuation
-            suspension_gain = min(1.18, 1.0 + max(0.0, 0.08 - ambient_vib) * 2.2)
-            dynamic_noise_floor = THRESHOLD_NOISE_FLOOR_G
+            sorted_base = sorted(self._baseline_history)
+            ambient_med = min(0.30, max(0.02, statistics.median(sorted_base)))
+            ambient_p75 = min(0.42, max(0.02, sorted_base[int(0.75 * (len(sorted_base) - 1))]))
+        if len(self._osc_history) >= 5:
+            recent_diffs = [
+                abs(self._osc_history[i] - self._osc_history[i - 1])
+                for i in range(1, len(self._osc_history))
+            ]
+            hf_jitter = sum(recent_diffs) / len(recent_diffs)
 
-        if v_mag < dynamic_noise_floor:
+        is_noisy_stiff = len(self._baseline_history) >= 5 and (
+            ambient_p75 >= 0.19 or (ambient_p75 >= 0.14 and hf_jitter >= 0.16)
+        )
+        if is_noisy_stiff:
+            # Stiff/noisy two-wheeler or rough auto chassis: suppress chatter & require large excess impulse
+            suspension_gain = max(0.75, 1.0 - max(0.0, ambient_p75 - 0.16) * 1.1)
+            dynamic_noise_floor = max(0.32, ambient_p75 * 1.45)
+            excess_needed = 0.28
+        else:
+            # Smooth / damped bus or sedan suspension: compensate soft shock absorber attenuation
+            if ambient_p75 < 0.08 and hf_jitter < 0.06:
+                suspension_gain = 1.32
+                dynamic_noise_floor = max(0.18, ambient_med * 1.60)
+                excess_needed = 0.16
+            else:
+                suspension_gain = 1.24 if ambient_med <= 0.15 else 1.12
+                dynamic_noise_floor = max(THRESHOLD_NOISE_FLOOR_G, ambient_med * 1.55)
+                excess_needed = 0.18
+
+        excess_g = v_mag - ambient_med
+        if v_mag < dynamic_noise_floor or excess_g < excess_needed:
             return None
         # In slow stop-and-go traffic (< 10 km/h), require >= 0.28g to ignore gentle brake nods/clutch judder
         if current_frame.vehicle_speed_kmh < 10.0 and v_mag < 0.28:

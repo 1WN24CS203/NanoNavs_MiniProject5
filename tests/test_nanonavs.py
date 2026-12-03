@@ -1360,5 +1360,75 @@ class TestTrafficSpeedGaitAndAntiAbuseRewards:
 
         self.client.post(f"/api/anomalies/{flag_res.json()['anomaly']['anomaly_id']}/resolve")
 
+    def test_bike_chatter_suppressed_and_damped_bus_detected(self):
+        # 1. Bike ride with heavy engine/handlebar chatter (0.20g-0.38g) must NOT spam false detections,
+        #    while a genuine pothole impact (0.90g) on the same bike still triggers.
+        bike_det = AnomalyDetector(min_confidence=0.35, min_cooldown_sec=2.0)
+        chatter_pattern = [1.22, 0.76, 1.34, 0.72, 1.28, 0.74, 1.36, 0.78]
+        bike_frames = [
+            SensorFrame(
+                frame_id=f"BK-{i}",
+                timestamp=5000.0 + i * 0.25,
+                gps=GPSCoordinate(12.97, 77.59),
+                accelerometer=AccelerometerReading(0.05, -0.04, chatter_pattern[i % len(chatter_pattern)], 5000.0 + i * 0.25),
+                vehicle_speed_kmh=45.0,
+            )
+            for i in range(24)
+        ]
+        chatter_dets = bike_det.process_batch(bike_frames)
+        assert len(chatter_dets) == 0
+
+        real_bike_pothole = SensorFrame(
+            frame_id="BK-POT",
+            timestamp=5006.5,
+            gps=GPSCoordinate(12.97, 77.59),
+            accelerometer=AccelerometerReading(0.0, 0.0, 1.92, 5006.5),
+            vehicle_speed_kmh=45.0,
+        )
+        bike_pot_det = bike_det.process_frame(real_bike_pothole)
+        assert bike_pot_det is not None
+        assert bike_pot_det.anomaly_type == AnomalyType.POTHOLE
+
+        # 2. Heavily damped bus (0.09g-0.12g diesel idle baseline) encountering damped 0.40g pothole & 0.36g hump
+        bus_det = AnomalyDetector(min_confidence=0.35, min_cooldown_sec=2.0)
+        bus_calm = [
+            SensorFrame(
+                frame_id=f"BS-{i}",
+                timestamp=6000.0 + i * 0.1,
+                gps=GPSCoordinate(12.97, 77.59),
+                accelerometer=AccelerometerReading(0.0, 0.0, 1.0 + (0.09 if i % 2 == 0 else -0.09), 6000.0 + i * 0.1),
+                vehicle_speed_kmh=35.0,
+            )
+            for i in range(20)
+        ]
+        assert bus_det.process_batch(bus_calm) == []
+
+        # Damped bus pothole at 0.41g raw peak
+        bus_pot_seq = [1.41, 1.15, 0.88, 1.02]
+        bus_pot_dets = bus_det.process_batch([
+            SensorFrame(
+                frame_id=f"BS-P-{i}",
+                timestamp=6005.0 + i * 0.1,
+                gps=GPSCoordinate(12.97, 77.59),
+                accelerometer=AccelerometerReading(0.0, 0.0, z, 6005.0 + i * 0.1),
+                vehicle_speed_kmh=35.0,
+            )
+            for i, z in enumerate(bus_pot_seq)
+        ])
+        assert len(bus_pot_dets) >= 1
+        assert bus_pot_dets[0].anomaly_type == AnomalyType.POTHOLE
+
+    def test_download_portal_has_apk_and_expo_native_scheme(self):
+        status_resp = self.client.get("/api/mobile/apk-status")
+        assert status_resp.status_code == 200
+        sdata = status_resp.json()
+        assert "download_url" in sdata
+        assert "github_releases_url" in sdata
+
+        dl_page = self.client.get("/download").text
+        assert "exp://" in dl_page
+        assert "/download/apk" in dl_page
+
+
 
 

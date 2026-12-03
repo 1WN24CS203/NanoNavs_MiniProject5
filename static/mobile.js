@@ -764,8 +764,8 @@ function onDeviceMotion(e) {
   mobileState.lastMotion = { x: dynX, y: dynY, z: effectiveZG };
   updateOscilloscope(effectiveZG);
 
-  // Bypass 150ms frame throttle when a genuine road impact occurs so server never misses short shocks
-  const isImpactSample = Math.abs(verticalShockG) >= 0.20;
+  // Bypass 150ms frame throttle only on meaningful road shocks (>= 0.26g) to prevent bike chatter floods
+  const isImpactSample = Math.abs(verticalShockG) >= 0.26;
   dispatchSensorPacket(dynX, dynY, effectiveZG, undefined, isImpactSample);
 }
 

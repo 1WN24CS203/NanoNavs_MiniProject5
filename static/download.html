@@ -266,25 +266,25 @@
 
     <div class="download-hero">
       <img src="/static/assets/logo-wide.jpg" alt="NanoNavs Logo" class="hero-logo">
-      <h1 class="hero-title">Download NanoNavs Driver App</h1>
+      <h1 class="hero-title">Download NanoNavs Native App</h1>
       <p class="hero-sub">
-        Scan the QR code with your smartphone camera to launch the Edge Sensor Rig immediately on iOS (iPhone/iPad) or Android.
+        Install the native Android APK or launch the Expo Native App (`exp://`) for true lock-screen &amp; battery-saving background sensor telemetry.
       </p>
     </div>
 
     <!-- Platform Selection Tabs -->
     <div class="platform-tabs">
-      <button id="tab-ios-btn" class="platform-tab-btn active">
-        <i data-lucide="apple" style="width: 16px; height: 16px;"></i>
-        <span>iOS (iPhone / iPad)</span>
-      </button>
-      <button id="tab-android-btn" class="platform-tab-btn">
+      <button id="tab-android-btn" class="platform-tab-btn active">
         <i data-lucide="smartphone" style="width: 16px; height: 16px;"></i>
-        <span>Android</span>
+        <span>Android APK (Recommended)</span>
       </button>
       <button id="tab-expo-btn" class="platform-tab-btn">
         <i data-lucide="layers" style="width: 16px; height: 16px;"></i>
-        <span>Expo Go Native</span>
+        <span>Expo Go Native (exp://)</span>
+      </button>
+      <button id="tab-ios-btn" class="platform-tab-btn">
+        <i data-lucide="globe" style="width: 16px; height: 16px;"></i>
+        <span>Web App (iOS / Browser)</span>
       </button>
     </div>
 
@@ -293,135 +293,127 @@
       
       <!-- LEFT: DYNAMIC QR CODE CARD -->
       <div class="qr-card">
-        <span class="qr-scan-badge">Point Camera to Scan</span>
+        <span id="qr-badge-label" class="qr-scan-badge">Android Standalone APK</span>
         <div class="qr-frame">
-          <img id="dynamic-qr-img" class="qr-img" src="" alt="Scan QR Code to Open NanoNavs App">
+          <img id="dynamic-qr-img" class="qr-img" src="" alt="Scan QR Code">
         </div>
-        <h3 id="qr-target-title" style="font-size: 1.05rem; font-weight: 700; color: #fff; margin-bottom: 4px;">iOS / Android Instant App</h3>
-        <p style="font-size: 0.78rem; color: var(--foreground-muted); max-width: 280px;">Open your iPhone Camera or Google Lens and tap the notification link to open.</p>
-        <div id="qr-target-url" class="qr-link-display">https://nanonavs.vercel.app/mobile</div>
+        <h3 id="qr-target-title" style="font-size: 1.05rem; font-weight: 700; color: #fff; margin-bottom: 4px;">Android Native APK</h3>
+        <p id="qr-target-desc" style="font-size: 0.78rem; color: var(--foreground-muted); max-width: 290px;">Scan with your Android phone to download NanoNavs-Driver.apk directly (not the web page).</p>
+        <div id="qr-target-url" class="qr-link-display">/download/apk</div>
       </div>
 
       <!-- RIGHT: PLATFORM INSTRUCTIONS -->
       <div class="instructions-card">
         
-        <!-- VIEW 1: iOS INSTRUCTIONS -->
-        <div id="view-ios" class="platform-view">
-          <h3 style="font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
-            <i data-lucide="apple" style="width: 18px; height: 18px; color: var(--accent-cyan);"></i>
-            <span>Installing on Apple iOS (iPhone)</span>
-          </h3>
-
-          <div class="inst-step">
-            <div class="step-num">1</div>
-            <div class="step-content">
-              <h4>Scan QR with Camera</h4>
-              <p>Open the native Camera app on your iPhone and point it at the QR code on the left. Tap the yellow Safari banner that appears.</p>
-            </div>
-          </div>
-
-          <div class="inst-step">
-            <div class="step-num">2</div>
-            <div class="step-content">
-              <h4>Tap the Share Button</h4>
-              <p>In Safari, tap the <strong>Share</strong> button (the box with an upward arrow at the bottom toolbar).</p>
-            </div>
-          </div>
-
-          <div class="inst-step">
-            <div class="step-num">3</div>
-            <div class="step-content">
-              <h4>Select "Add to Home Screen"</h4>
-              <p>Scroll down and tap <strong>Add to Home Screen</strong>. NanoNavs will install as a standalone app with hardware sensors enabled.</p>
-            </div>
-          </div>
-
-          <div class="dl-btn-row">
-            <a href="/mobile" class="dl-action-btn primary" target="_blank">
-              <i data-lucide="external-link" style="width: 15px; height: 15px;"></i>
-              <span>Open on this Device</span>
-            </a>
-            <a href="https://apps.apple.com/app/expo-go/id982107779" target="_blank" class="dl-action-btn secondary">
-              <i data-lucide="apple" style="width: 15px; height: 15px;"></i>
-              <span>Expo Go (App Store)</span>
-            </a>
-          </div>
-        </div>
-
-        <!-- VIEW 2: ANDROID INSTRUCTIONS -->
-        <div id="view-android" class="platform-view" style="display: none;">
+        <!-- VIEW 1: ANDROID APK INSTRUCTIONS -->
+        <div id="view-android" class="platform-view">
           <h3 style="font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
             <i data-lucide="smartphone" style="width: 18px; height: 18px; color: var(--status-emerald);"></i>
-            <span>Installing on Android</span>
+            <span>Standalone Android APK (Lock-Screen Ready)</span>
           </h3>
 
           <div class="inst-step">
             <div class="step-num">1</div>
             <div class="step-content">
-              <h4>Scan with Camera or Lens</h4>
-              <p>Open your Android Camera or Google Lens and point at the QR code. Tap the link to open in Chrome.</p>
+              <h4>Download &amp; Install NanoNavs-Driver.apk</h4>
+              <p id="apk-status-desc">Checking APK package availability...</p>
             </div>
           </div>
 
           <div class="inst-step">
             <div class="step-num">2</div>
             <div class="step-content">
-              <h4>Tap "Add to Home Screen" or "Install"</h4>
-              <p>Chrome will display an "Install App" prompt at the bottom. Tap Install, or tap the 3 dots menu (⋮) → <strong>Install app</strong>.</p>
+              <h4>Enable Background Battery Saver Telemetry</h4>
+              <p>Allow Location <strong>"Allow all the time"</strong> when prompted. Adaptive GPS &amp; 15s stationary sleep preserve battery when locked.</p>
             </div>
           </div>
 
           <div class="inst-step">
             <div class="step-num">3</div>
             <div class="step-content">
-              <h4>Full Hardware Telemetry Active</h4>
-              <p>Launch from your home screen. Background sensor sync and silent keepalive keep telemetry streaming during drives.</p>
+              <h4>Build APK Anytime (Cloud or Local PC)</h4>
+              <p>Trigger GitHub Actions <code>Build Android APK</code> workflow or run <code>.\nanonavs-mobile\build-apk.ps1</code> on your PC.</p>
             </div>
           </div>
 
           <div class="dl-btn-row">
-            <a href="/mobile" class="dl-action-btn primary" target="_blank">
-              <i data-lucide="external-link" style="width: 15px; height: 15px;"></i>
-              <span>Open in Chrome</span>
-            </a>
-            <a href="https://play.google.com/store/apps/details?id=host.exp.exponent" target="_blank" class="dl-action-btn secondary">
+            <a id="btn-download-apk" href="/download/apk" class="dl-action-btn primary">
               <i data-lucide="download" style="width: 15px; height: 15px;"></i>
-              <span>Expo Go (Play Store)</span>
+              <span>Download Android APK</span>
+            </a>
+            <a id="btn-apk-releases" href="https://github.com/1WN24CS203/NanoNavs_MiniProject5/actions/workflows/build-android-apk.yml" target="_blank" class="dl-action-btn secondary">
+              <i data-lucide="github" style="width: 15px; height: 15px;"></i>
+              <span>CI APK Builder</span>
             </a>
           </div>
         </div>
 
-        <!-- VIEW 3: EXPO GO NATIVE INSTRUCTIONS -->
+        <!-- VIEW 2: EXPO GO NATIVE INSTRUCTIONS -->
         <div id="view-expo" class="platform-view" style="display: none;">
           <h3 style="font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
             <i data-lucide="layers" style="width: 18px; height: 18px; color: #fbbf24;"></i>
-            <span>Expo Go Native App (iOS & Android)</span>
+            <span>Expo Go Native App (exp:// Scheme — Not Web)</span>
           </h3>
 
           <div class="inst-step">
             <div class="step-num">1</div>
             <div class="step-content">
-              <h4>Download Free Expo Go</h4>
-              <p>Install official <strong>Expo Go</strong> from the Apple App Store or Google Play Store on your phone.</p>
+              <h4>Run Metro Native Server on Your PC</h4>
+              <p>Open terminal in <code>nanonavs-mobile/</code> and run <code>npm install &amp;&amp; npx expo start -c</code> (do NOT scan the <code>/mobile</code> website URL inside Expo Go).</p>
             </div>
           </div>
 
           <div class="inst-step">
             <div class="step-num">2</div>
             <div class="step-content">
-              <h4>Scan Project QR Code</h4>
-              <p>Open the Camera on iOS (or Expo Go app on Android) and scan the QR code to launch the native React Native sensor rig directly.</p>
+              <h4>Generate Native exp:// QR Code</h4>
+              <p>Enter your PC Wi-Fi IP below so Expo Go opens the native React Native bundle directly instead of a web view:</p>
+              <div style="display:flex; gap:8px; margin-top:8px;">
+                <input id="expo-lan-ip" type="text" placeholder="e.g. 192.168.1.15" style="flex:1; background:#09090b; border:1px solid var(--border); color:#fff; padding:7px 10px; border-radius:6px; font-size:0.8rem;" />
+                <button id="btn-apply-expo-ip" type="button" class="dl-action-btn primary" style="flex:0 0 auto; padding:7px 12px; min-width:auto;">Update QR</button>
+              </div>
             </div>
           </div>
 
           <div class="dl-btn-row">
-            <a href="https://apps.apple.com/app/expo-go/id982107779" target="_blank" class="dl-action-btn secondary">
-              <i data-lucide="apple" style="width: 15px; height: 15px;"></i>
-              <span>iOS App Store</span>
-            </a>
             <a href="https://play.google.com/store/apps/details?id=host.exp.exponent" target="_blank" class="dl-action-btn secondary">
               <i data-lucide="smartphone" style="width: 15px; height: 15px;"></i>
-              <span>Google Play</span>
+              <span>Expo Go (Android)</span>
+            </a>
+            <a href="https://apps.apple.com/app/expo-go/id982107779" target="_blank" class="dl-action-btn secondary">
+              <i data-lucide="apple" style="width: 15px; height: 15px;"></i>
+              <span>Expo Go (iOS)</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- VIEW 3: WEB APP / iOS PWA FALLBACK -->
+        <div id="view-ios" class="platform-view" style="display: none;">
+          <h3 style="font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
+            <i data-lucide="globe" style="width: 18px; height: 18px; color: var(--accent-cyan);"></i>
+            <span>Browser Web App (/mobile PWA)</span>
+          </h3>
+
+          <div class="inst-step">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <h4>Browser Limitation Notice</h4>
+              <p>Browsers throttle sensors when the phone screen locks. Use this web link only for quick testing or iOS Safari "Add to Home Screen"; use the <strong>Android APK</strong> for lock-screen collection.</p>
+            </div>
+          </div>
+
+          <div class="inst-step">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <h4>Add to Home Screen</h4>
+              <p>In Safari (iOS) or Chrome (Android), tap Share / Menu (⋮) → <strong>Add to Home Screen</strong>.</p>
+            </div>
+          </div>
+
+          <div class="dl-btn-row">
+            <a href="/mobile" class="dl-action-btn primary" target="_blank">
+              <i data-lucide="external-link" style="width: 15px; height: 15px;"></i>
+              <span>Open Web Driver UI</span>
             </a>
           </div>
         </div>
@@ -437,64 +429,120 @@
         <div>
           <h4 style="font-size: 0.98rem; font-weight: 700; color: #fff;">Calibrated Driver Reward Economy</h4>
           <p style="font-size: 0.78rem; color: var(--foreground-muted); margin-top: 3px;">
-            Drive & stream edge telemetry to earn NanoPoints • +1 pt / km • +2 pts / verified hazard • Redeem vouchers (500 pts for ₹100 Fuel, 300 pts for FASTag, 800 pts for Car Wash)
+            Drive moving trips (≥250m &amp; ≥20s) to earn NanoPoints • +1 pt / km • Auto-detected hazards earn bonuses • Redeem vouchers (200–800 pts)
           </p>
         </div>
       </div>
       <a href="/mobile" class="dl-action-btn secondary" style="font-size: 0.8rem; flex: 0 0 auto;">
-        <span>Open Rewards Store ↗</span>
+        <span>Open Web Rewards ↗</span>
       </a>
     </div>
 
   </div>
 
   <script>
-    // Compute current dynamic install URL based on host domain
     const host = window.location.origin;
-    const mobileTargetUrl = `${host}/mobile`;
+    const hostname = window.location.hostname;
+    const isLanHost = /^\d+\.\d+\.\d+\.\d+$/.test(hostname);
 
-    // Render dynamic high-contrast QR code
     const qrImg = document.getElementById('dynamic-qr-img');
     const qrUrlText = document.getElementById('qr-target-url');
-    if (qrImg && qrUrlText) {
-      qrUrlText.innerText = mobileTargetUrl;
-      // High-resolution vector QR code API without external dependencies
-      qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=4&data=${encodeURIComponent(mobileTargetUrl)}`;
+    const qrBadge = document.getElementById('qr-badge-label');
+    const qrTitle = document.getElementById('qr-target-title');
+    const qrDesc = document.getElementById('qr-target-desc');
+
+    let apkDownloadUrl = `${host}/download/apk`;
+    let expoNativeUrl = `exp://${isLanHost ? hostname : '192.168.1.15'}:8081`;
+    const webAppUrl = `${host}/mobile`;
+
+    function setQrTarget(url, badge, title, desc) {
+      if (qrUrlText) qrUrlText.innerText = url;
+      if (qrBadge) qrBadge.innerText = badge;
+      if (qrTitle) qrTitle.innerText = title;
+      if (qrDesc) qrDesc.innerText = desc;
+      if (qrImg) {
+        qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=4&data=${encodeURIComponent(url)}`;
+      }
     }
 
-    // Platform Tab Switching
     const tabIosBtn = document.getElementById('tab-ios-btn');
     const tabAndroidBtn = document.getElementById('tab-android-btn');
     const tabExpoBtn = document.getElementById('tab-expo-btn');
-
     const viewIos = document.getElementById('view-ios');
     const viewAndroid = document.getElementById('view-android');
     const viewExpo = document.getElementById('view-expo');
-    const qrTitle = document.getElementById('qr-target-title');
 
     function switchPlatform(platform) {
       [tabIosBtn, tabAndroidBtn, tabExpoBtn].forEach(b => b.classList.remove('active'));
       [viewIos, viewAndroid, viewExpo].forEach(v => v.style.display = 'none');
 
-      if (platform === 'ios') {
-        tabIosBtn.classList.add('active');
-        viewIos.style.display = 'block';
-        qrTitle.innerText = 'Apple iOS (iPhone / iPad)';
-      } else if (platform === 'android') {
+      if (platform === 'android') {
         tabAndroidBtn.classList.add('active');
         viewAndroid.style.display = 'block';
-        qrTitle.innerText = 'Android Phone App';
+        setQrTarget(
+          apkDownloadUrl,
+          'Android Standalone APK',
+          'Download NanoNavs-Driver.apk',
+          'Scan with Android Camera / Chrome to download the native APK directly (runs when screen is locked).'
+        );
       } else if (platform === 'expo') {
         tabExpoBtn.classList.add('active');
         viewExpo.style.display = 'block';
-        qrTitle.innerText = 'Expo Go Native App';
+        setQrTarget(
+          expoNativeUrl,
+          'Expo Native Bundle (exp://)',
+          'Open in Expo Go App',
+          'Opens natively via exp:// inside Expo Go (must run npx expo start in nanonavs-mobile/).'
+        );
+      } else {
+        tabIosBtn.classList.add('active');
+        viewIos.style.display = 'block';
+        setQrTarget(
+          webAppUrl,
+          'Browser PWA Fallback',
+          'Web Driver UI (/mobile)',
+          'Browser link only (foreground required for full motion sensing).'
+        );
       }
     }
 
-    tabIosBtn.addEventListener('click', () => switchPlatform('ios'));
     tabAndroidBtn.addEventListener('click', () => switchPlatform('android'));
     tabExpoBtn.addEventListener('click', () => switchPlatform('expo'));
+    tabIosBtn.addEventListener('click', () => switchPlatform('ios'));
 
+    const expoIpInput = document.getElementById('expo-lan-ip');
+    const applyIpBtn = document.getElementById('btn-apply-expo-ip');
+    if (expoIpInput && isLanHost) expoIpInput.value = hostname;
+    if (applyIpBtn) {
+      applyIpBtn.addEventListener('click', () => {
+        const ip = (expoIpInput?.value || '').trim() || '192.168.1.15';
+        expoNativeUrl = `exp://${ip}:8081`;
+        switchPlatform('expo');
+      });
+    }
+
+    // Check live APK build status from backend
+    fetch('/api/mobile/apk-status')
+      .then(r => r.json())
+      .then(st => {
+        const desc = document.getElementById('apk-status-desc');
+        const dlBtn = document.getElementById('btn-download-apk');
+        if (st.has_local_apk) {
+          apkDownloadUrl = `${host}/download/apk`;
+          if (desc) desc.innerText = `Ready: NanoNavs-Driver.apk (${st.local_size_mb} MB) hosted on this server. Tap Download to install.`;
+          if (dlBtn) dlBtn.href = '/download/apk';
+        } else {
+          apkDownloadUrl = st.download_url || `${host}/download/apk`;
+          if (desc) desc.innerText = 'Hosted APK redirects to latest GitHub Release (.apk). Run the CI APK Builder or local build-apk.ps1 to generate it.';
+          if (dlBtn) dlBtn.href = apkDownloadUrl;
+        }
+        if (tabAndroidBtn.classList.contains('active')) switchPlatform('android');
+      })
+      .catch(() => {
+        switchPlatform('android');
+      });
+
+    switchPlatform('android');
     if (window.lucide) window.lucide.createIcons();
   </script>
 </body>

@@ -1182,11 +1182,11 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
     if detection:
         trip_metadata[trip_id]["anomalies"].append(detection)
 
-        # Two-tier scale filter: low-impact single-pass cracks (< 0.40g) stay in trip stats unless already tracked
+        # Two-tier scale filter: low-impact single-pass tremors (< 0.32g) stay in trip stats unless already tracked
         is_minor_tremor = (
             detection.anomaly_type in (AnomalyType.CRACK, AnomalyType.UNKNOWN)
-            and detection.peak_vertical_g < 0.40
-            and detection.confidence < 0.65
+            and detection.peak_vertical_g < 0.32
+            and detection.confidence < 0.55
         )
         if is_minor_tremor and database.find_nearby_defect(req.latitude, req.longitude, detection.anomaly_type.value) is None:
             return {
@@ -1606,6 +1606,37 @@ if STATIC_DIR:
         if os.path.exists(dl_file):
             return FileResponse(dl_file, headers=NO_CACHE_HEADERS)
         return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=NO_CACHE_HEADERS)
+
+    @app.get("/api/mobile/apk-status")
+    async def get_apk_status():
+        """Checks whether a prebuilt standalone Android APK binary or release URL is available."""
+        local_apk = os.path.join(STATIC_DIR, "downloads", "NanoNavs-Driver.apk")
+        env_apk_url = os.getenv("APK_DOWNLOAD_URL", "").strip()
+        release_apk_url = "https://github.com/1WN24CS203/NanoNavs_MiniProject5/releases/latest/download/NanoNavs-Driver.apk"
+        has_local = os.path.exists(local_apk) and os.path.getsize(local_apk) > 100_000
+        return {
+            "has_local_apk": has_local,
+            "local_size_mb": round(os.path.getsize(local_apk) / (1024 * 1024), 1) if has_local else 0.0,
+            "download_url": "/download/apk" if (has_local or env_apk_url) else release_apk_url,
+            "github_releases_url": "https://github.com/1WN24CS203/NanoNavs_MiniProject5/releases",
+            "github_actions_url": "https://github.com/1WN24CS203/NanoNavs_MiniProject5/actions/workflows/build-android-apk.yml",
+        }
+
+    @app.get("/download/apk")
+    async def download_android_apk():
+        """Serves local compiled Android .apk or redirects to hosted APK release binary."""
+        from fastapi.responses import RedirectResponse
+        local_apk = os.path.join(STATIC_DIR, "downloads", "NanoNavs-Driver.apk")
+        if os.path.exists(local_apk) and os.path.getsize(local_apk) > 100_000:
+            return FileResponse(
+                local_apk,
+                media_type="application/vnd.android.package-archive",
+                filename="NanoNavs-Driver.apk",
+                headers=NO_CACHE_HEADERS,
+            )
+        env_apk_url = os.getenv("APK_DOWNLOAD_URL", "").strip()
+        target = env_apk_url or "https://github.com/1WN24CS203/NanoNavs_MiniProject5/releases/latest/download/NanoNavs-Driver.apk"
+        return RedirectResponse(url=target, status_code=302)
 
     @app.get("/manifest.json")
     async def serve_manifest():

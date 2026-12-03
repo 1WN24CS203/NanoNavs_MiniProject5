@@ -194,6 +194,7 @@ export default function App() {
   const startTrip = async () => {
     const snap = await startBackgroundTrip({
       userId: user.user_id,
+      token,
       serverUrl,
     });
     if (snap.backgroundMode === 'foreground_fallback' && Platform.OS !== 'web') {
@@ -209,7 +210,9 @@ export default function App() {
 
     const dist = snapshot.tripDistanceKm || 0;
     const hazards = snapshot.hazardsCount || 0;
-    const fallbackEarned = Math.min(9, Math.max(1, Math.round(dist * 1.0) + hazards * 2));
+    const durationSec = snapshot.startTime ? (Date.now() - snapshot.startTime) / 1000 : 0;
+    const qualifiedOffline = dist >= 0.25 && durationSec >= 20;
+    const fallbackEarned = qualifiedOffline ? Math.min(9, Math.max(1, Math.round(dist * 1.0)) + hazards * 2) : 0;
     const earned = serverResponse?.points_earned !== undefined ? serverResponse.points_earned : fallbackEarned;
     setLastEarnedPoints(earned);
 
@@ -220,7 +223,7 @@ export default function App() {
 
     if (serverResponse?.calibrated_user) {
       setUser(serverResponse.calibrated_user);
-    } else {
+    } else if (earned > 0) {
       setUser((prev) => ({
         ...prev,
         points_balance: newBal,
@@ -234,7 +237,6 @@ export default function App() {
 
   const handleFlagHazard = async () => {
     incrementManualHazard();
-    setUser((prev) => ({ ...prev, points_balance: (prev.points_balance || 0) + 2 }));
 
     const coords = lastGps || { latitude: 12.9716, longitude: 77.5946 };
     try {
@@ -249,14 +251,12 @@ export default function App() {
           latitude: coords.latitude,
           longitude: coords.longitude,
           user_id: user?.user_id || 'guest_driver',
-          description: 'Driver auto-flagged road hazard from mobile rig',
+          description: 'Driver flagged road hazard from mobile rig',
         }),
       });
-    } catch (e) {
-      // Offline fallback already increments local hazard & points
-    }
+    } catch (e) {}
 
-    Alert.alert('Hazard Auto-Flagged', '+2 NanoPoints awarded! Submitted for Server Employee verification.');
+    Alert.alert('Hazard Flagged', 'Submitted for Server Employee verification (civic report • 0 pts).');
   };
 
   // ── 3. Rewards & Coupon Redemption (Single-Digit) ──────────────────────────
@@ -451,7 +451,7 @@ export default function App() {
                 disabled={!tripActive}
                 onPress={handleFlagHazard}
               >
-                <Text style={styles.btnFlagText}>⚠️ Flag Hazard (+2 pts)</Text>
+                <Text style={styles.btnFlagText}>⚠️ Flag Hazard (0 pts)</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -483,7 +483,7 @@ export default function App() {
               <Text style={styles.rewardsBigNumber}>🪙 {user.points_balance} pts</Text>
               <View style={styles.rulesRow}>
                 <Text style={styles.ruleChip}>📍 +1 pt / km</Text>
-                <Text style={styles.ruleChip}>⚠️ +2 pts / hazard</Text>
+                <Text style={styles.ruleChip}>🛡️ Moving Trips (≥250m)</Text>
                 <Text style={styles.ruleChip}>✨ +5 pts welcome</Text>
               </View>
             </View>

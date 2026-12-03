@@ -6,14 +6,14 @@
  * or drop samples due to UI re-rendering or user background interactions.
  */
 
-const THRESHOLD_POTHOLE_G = 0.45;
-const THRESHOLD_SPEED_BUMP_G = 0.30;
-const THRESHOLD_CRACK_G = 0.18;
-const THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR = 0.15; // Discard engine rumble and chassis idle hum
+const THRESHOLD_POTHOLE_G = 0.50;
+const THRESHOLD_SPEED_BUMP_G = 0.34;
+const THRESHOLD_CRACK_G = 0.25;
+const THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR = 0.20; // Discard engine rumble and chassis idle hum
 const THRESHOLD_PHONE_HANDLING_SPIKE_OMEGA = 3.4; // Immediate reject on sharp pickup/shake
 const THRESHOLD_PHONE_HANDLING_OMEGA = 2.5; // Sustained >=3 frames indicates handling, allows bus lurch
-const SPEED_AMPLIFICATION_FACTOR = 0.008;
-const MAX_SPEED_AMPLIFICATION = 1.30;
+const SPEED_AMPLIFICATION_FACTOR = 0.005;
+const MAX_SPEED_AMPLIFICATION = 1.18;
 const SPEED_MIN_TRAFFIC_KMH = 2.0; // Allow slow bumper-to-bumper traffic detection (>= 2 km/h)
 const SPEED_PEDESTRIAN_MAX_KMH = 20.0; // Upper bound where oscillating step waveform is checked
 
@@ -165,36 +165,60 @@ function processSensorFrame(rawFrame) {
     return;
   }
 
-  // 4. Gravity-decoupled dynamic shock (already aligned by mobile.js or raw IMU)
+  // 4. Gravity-decoupled dynamic shock (reduces cornering lateral bleed on bikes)
   const dynX = ax - gravityTracker.x;
   const dynY = ay - gravityTracker.y;
   const dynZ = Math.abs(az - gravityTracker.z);
   const dyn3d = Math.sqrt(dynX * dynX + dynY * dynY + dynZ * dynZ);
-  const vMag = Math.max(dynZ, 0.72 * dyn3d);
+  const vMag = Math.max(dynZ, 0.52 * dyn3d);
 
-  // Update vehicle/suspension ambient vibration baseline on calm frames
-  if (vMag < 0.26) {
+  // Capture vehicle/suspension ambient baseline up to 0.45g so noisy bike chatter is measured accurately
+  if (vMag < 0.45) {
     baselineHistory.push(vMag);
     if (baselineHistory.length > 30) baselineHistory.shift();
   }
 
-  let ambientVib = 0.07;
+  let ambientMed = 0.06;
+  let ambientP75 = 0.10;
+  let hfJitter = 0.06;
   if (baselineHistory.length >= 5) {
     const sorted = [...baselineHistory].sort((a, b) => a - b);
-    ambientVib = Math.min(0.24, Math.max(0.05, sorted[Math.floor(sorted.length / 2)]));
+    ambientMed = Math.min(0.30, Math.max(0.02, sorted[Math.floor(sorted.length / 2)]));
+    ambientP75 = Math.min(0.42, Math.max(0.02, sorted[Math.floor(0.75 * (sorted.length - 1))]));
   }
-  let suspensionGain = 1.0;
-  let dynamicNoiseFloor = THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR;
-  if (ambientVib > 0.11) {
-    suspensionGain = Math.max(0.78, 1.0 - (ambientVib - 0.10) * 1.4);
-    dynamicNoiseFloor = Math.max(THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR, ambientVib * 2.4);
-  } else {
-    suspensionGain = Math.min(1.18, 1.0 + Math.max(0.0, 0.08 - ambientVib) * 2.2);
+  if (oscHistory.length >= 5) {
+    let diffSum = 0;
+    for (let i = 1; i < oscHistory.length; i++) {
+      diffSum += Math.abs(oscHistory[i] - oscHistory[i - 1]);
+    }
+    hfJitter = diffSum / (oscHistory.length - 1);
   }
 
-  // 5. Vehicle Vibration Noise Gate (Engine rumble and chassis idle hum)
-  if (vMag < dynamicNoiseFloor) {
-    return; // Normal vehicle vibration floor — ignore
+  let suspensionGain = 1.24;
+  let dynamicNoiseFloor = THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR;
+  let excessNeeded = 0.18;
+  const isNoisyStiff = baselineHistory.length >= 5 && (
+    ambientP75 >= 0.19 || (ambientP75 >= 0.14 && hfJitter >= 0.16)
+  );
+  if (isNoisyStiff) {
+    // Stiff/noisy two-wheeler or rough auto chassis: damp chatter & require strong excess impulse
+    suspensionGain = Math.max(0.75, 1.0 - Math.max(0.0, ambientP75 - 0.16) * 1.1);
+    dynamicNoiseFloor = Math.max(0.32, ambientP75 * 1.45);
+    excessNeeded = 0.28;
+  } else if (ambientP75 < 0.08 && hfJitter < 0.06) {
+    suspensionGain = 1.32;
+    dynamicNoiseFloor = Math.max(0.18, ambientMed * 1.60);
+    excessNeeded = 0.16;
+  } else {
+    suspensionGain = ambientMed <= 0.15 ? 1.24 : 1.12;
+    dynamicNoiseFloor = Math.max(THRESHOLD_VEHICLE_VIBRATION_NOISE_FLOOR, ambientMed * 1.55);
+    excessNeeded = 0.18;
+  }
+
+  // 5. Vehicle Vibration Noise & Excess Impulse Gate
+  const excessG = vMag - ambientMed;
+  if (vMag < dynamicNoiseFloor || excessG < excessNeeded) {
+    return; // Normal bike chatter or engine idle vibration — ignore
   }
   // In slow stop-and-go traffic (< 10 km/h), ignore minor <0.28g brake nods
   if (frame.speed_kmh < 10.0 && vMag < 0.28) {

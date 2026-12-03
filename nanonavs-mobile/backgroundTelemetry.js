@@ -11,9 +11,11 @@ const STORAGE_QUEUE_KEY = '@nanonavs_pending_frames';
 const STORAGE_SERVER_KEY = '@nanonavs_server_url';
 const MAX_QUEUED_FRAMES = 500;
 const FRAME_THROTTLE_MS = 250;
+const STATIONARY_HEARTBEAT_MS = 15000; // Save cellular/CPU battery when parked or stopped
+const UI_NOTIFY_THROTTLE_MS = 250; // Prevent 20fps React Native re-renders
 const CALIBRATION_WARMUP_MS = 4000;
 const PHONE_HANDLING_OMEGA_THRESHOLD = 3.2; // rad/s (~183 deg/s) allows normal bus sway
-const MIN_VEHICLE_SPEED_KMH = 15.0;
+const MIN_VEHICLE_SPEED_KMH = 2.0; // Matches backend crawling traffic support (>= 2 km/h)
 
 // ── Module-Level Headless Telemetry State ────────────────────────────────────
 
@@ -21,6 +23,7 @@ let telemetryState = {
   tripActive: false,
   tripId: null,
   userId: 'guest_driver',
+  authToken: null,
   serverUrl: 'https://nanonavs.vercel.app',
   startTime: null,
   backgroundMode: 'standby', // 'standby' | 'background_service' | 'foreground_fallback'
@@ -49,18 +52,32 @@ let foregroundLocSub = null;
 let flushTimer = null;
 let appStateSub = null;
 let lastSentMs = 0;
+let lastUiNotifyMs = 0;
+let currentAppState = AppState?.currentState || 'active';
+
+function applyAdaptiveSensorIntervals() {
+  const isMoving = (telemetryState.speed || 0) >= MIN_VEHICLE_SPEED_KMH;
+  const inBg = currentAppState !== 'active';
+  try {
+    // Active motion: 120ms (8.3Hz in foreground, 160ms in locked/background); Stationary: 600ms sleep
+    Accelerometer.setUpdateInterval(isMoving ? (inBg ? 160 : 120) : 600);
+    Gyroscope.setUpdateInterval(isMoving ? (inBg ? 280 : 150) : 800);
+  } catch (e) {}
+}
 
 function ensureAppStateListener() {
   if (appStateSub || typeof AppState?.addEventListener !== 'function') return;
   appStateSub = AppState.addEventListener('change', async (nextState) => {
+    currentAppState = nextState;
     if (!telemetryState.tripActive) return;
+    applyAdaptiveSensorIntervals();
     if (nextState === 'background' || nextState === 'inactive') {
       await persistTripState();
       await flushOfflineFrames();
     } else if (nextState === 'active') {
       startImuListeners();
       await flushOfflineFrames();
-      notifyListeners();
+      notifyListeners(true);
     }
   });
 }
@@ -78,7 +95,12 @@ let stateHydrated = false;
 
 const listeners = new Set();
 
-function notifyListeners() {
+function notifyListeners(force = false) {
+  // Never re-render React components while app is backgrounded or screen is locked (battery optimization)
+  if (!force && currentAppState !== 'active') return;
+  const now = Date.now();
+  if (!force && (now - lastUiNotifyMs) < UI_NOTIFY_THROTTLE_MS) return;
+  lastUiNotifyMs = now;
   const snapshot = { ...telemetryState };
   listeners.forEach((cb) => {
     try {
@@ -232,9 +254,13 @@ export async function flushOfflineFrames() {
     for (let i = 0; i < queue.length; i++) {
       const frame = queue[i];
       try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (telemetryState.authToken && telemetryState.authToken !== 'guest_token') {
+          headers['Authorization'] = `Bearer ${telemetryState.authToken}`;
+        }
         const res = await fetch(`${telemetryState.serverUrl}/api/trip/frame`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(frame),
         });
         if (!res.ok) {
@@ -273,9 +299,13 @@ export async function flushOfflineFrames() {
 
 async function sendTelemetryFrame(frame) {
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (telemetryState.authToken && telemetryState.authToken !== 'guest_token') {
+      headers['Authorization'] = `Bearer ${telemetryState.authToken}`;
+    }
     const res = await fetch(`${telemetryState.serverUrl}/api/trip/frame`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(frame),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -335,7 +365,7 @@ function buildCurrentFrame(gpsOverride) {
 function startImuListeners() {
   if (accelSub && gyroSub) return;
   try {
-    Accelerometer.setUpdateInterval(100);
+    applyAdaptiveSensorIntervals();
     accelSub = Accelerometer.addListener((data) => {
       const ax = data.x || 0;
       const ay = data.y || 0;
@@ -373,13 +403,16 @@ function startImuListeners() {
       telemetryState.verticalG = parseFloat(effectiveZ.toFixed(2));
       telemetryState.acousticDb = 66 + Math.round(Math.min(24, Math.abs(inWarmup ? 0 : verticalShockG) * 35));
 
-      // Stream live telemetry continuously (never mute whole bus route on gyro alerts; server evaluates per-frame)
+      // Battery-aware dispatch: only send rapid frames when vehicle is moving (>= 2 km/h);
+      // when stationary/parked, back off to 15s keepalive heartbeat to preserve battery & radio.
+      const isMoving = (telemetryState.speed || 0) >= MIN_VEHICLE_SPEED_KMH;
       const shockMag = inWarmup ? 0 : Math.abs(verticalShockG);
       const shouldDispatch =
         telemetryState.tripActive &&
         !inWarmup &&
-        ((shockMag >= 0.20 && now - lastSentMs >= FRAME_THROTTLE_MS) ||
-          now - lastSentMs >= 1000);
+        (isMoving
+          ? ((shockMag >= 0.26 && now - lastSentMs >= FRAME_THROTTLE_MS) || now - lastSentMs >= 1200)
+          : (now - lastSentMs >= STATIONARY_HEARTBEAT_MS));
 
       if (shouldDispatch) {
         lastSentMs = now;
@@ -392,7 +425,6 @@ function startImuListeners() {
       }
     });
 
-    Gyroscope.setUpdateInterval(100);
     gyroSub = Gyroscope.addListener((data) => {
       latestGyro = {
         x: data.x || 0,
@@ -461,8 +493,8 @@ async function processLocationBatch(locations) {
         latitude,
         longitude
       );
-      // Filter impossible jumps (>0.5 km per second) and stationary indoor drift (<3m)
-      if (deltaKm * 1000 >= 3 && deltaKm < 0.5 && speedKmh >= 4) {
+      // Filter impossible jumps (>0.5 km per second) and stationary indoor drift (<4m)
+      if (deltaKm * 1000 >= 4 && deltaKm < 0.5 && speedKmh >= MIN_VEHICLE_SPEED_KMH) {
         telemetryState.tripDistanceKm = parseFloat(
           (telemetryState.tripDistanceKm + deltaKm).toFixed(3)
         );
@@ -470,6 +502,7 @@ async function processLocationBatch(locations) {
     }
 
     telemetryState.speed = speedKmh;
+    applyAdaptiveSensorIntervals();
     telemetryState.lastGps = {
       latitude,
       longitude,
@@ -504,7 +537,7 @@ if (Platform.OS !== 'web' && TaskManager && typeof TaskManager.defineTask === 'f
 
 // ── Public Trip Lifecycle API ────────────────────────────────────────────────
 
-export async function startBackgroundTrip({ userId = 'guest_driver', serverUrl } = {}) {
+export async function startBackgroundTrip({ userId = 'guest_driver', token = null, serverUrl } = {}) {
   if (serverUrl) {
     await setConfiguredServerUrl(serverUrl);
   }
@@ -518,6 +551,7 @@ export async function startBackgroundTrip({ userId = 'guest_driver', serverUrl }
     tripActive: true,
     tripId,
     userId,
+    authToken: token,
     startTime: Date.now(),
     packetsStreamed: 0,
     tripDistanceKm: 0.0,
@@ -551,16 +585,17 @@ export async function startBackgroundTrip({ userId = 'guest_driver', serverUrl }
         }
 
         await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
-          accuracy: Location.Accuracy.High,
-          timeInterval: 1000,
-          distanceInterval: 2,
-          deferredUpdatesInterval: 1000,
+          accuracy: Location.Accuracy.Balanced,
+          timeInterval: 2000,
+          distanceInterval: 4,
+          deferredUpdatesInterval: 3000,
+          deferredUpdatesDistance: 5,
           showsBackgroundLocationIndicator: true,
           pausesUpdatesAutomatically: false,
           activityType: Location.ActivityType.AutomotiveNavigation,
           foregroundService: {
             notificationTitle: 'NanoNavs Telemetry Active',
-            notificationBody: 'Collecting road surface & GPS data in the background. Safe to switch apps or lock screen.',
+            notificationBody: 'Collecting road surface & GPS data in battery-saver background mode. Safe to lock screen.',
             notificationColor: '#06b6d4',
             killServiceOnDestroy: false,
           },

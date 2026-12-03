@@ -1,0 +1,68 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'nanonavs-mobile/**'
+      - '.github/workflows/build-android-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install mobile dependencies
+        working-directory: nanonavs-mobile
+        run: npm install --legacy-peer-deps
+
+      - name: Expo prebuild Android
+        working-directory: nanonavs-mobile
+        run: npx expo prebuild --platform android --clean
+
+      - name: Build installable Android APK
+        working-directory: nanonavs-mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare APK binary
+        run: |
+          mkdir -p dist-apk
+          cp nanonavs-mobile/android/app/build/outputs/apk/release/app-release.apk dist-apk/NanoNavs-Driver.apk
+          ls -lh dist-apk/NanoNavs-Driver.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NanoNavs-Driver-APK
+          path: dist-apk/NanoNavs-Driver.apk
+
+      - name: Publish to GitHub Release (latest APK)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mobile-latest
+          name: NanoNavs Driver Android APK
+          files: dist-apk/NanoNavs-Driver.apk
+          prerelease: false
+          make_latest: true

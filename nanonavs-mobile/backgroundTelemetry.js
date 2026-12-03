@@ -537,12 +537,17 @@ if (Platform.OS !== 'web' && TaskManager && typeof TaskManager.defineTask === 'f
 
 // ── Public Trip Lifecycle API ────────────────────────────────────────────────
 
-export async function startBackgroundTrip({ userId = 'guest_driver', token = null, serverUrl } = {}) {
+export function setTelemetryAuth({ userId, token } = {}) {
+  if (userId) telemetryState.userId = userId;
+  if (token !== undefined) telemetryState.authToken = token;
+}
+
+export async function startBackgroundTrip({ tripId: customTripId, userId = 'guest_driver', token = null, serverUrl } = {}) {
   if (serverUrl) {
     await setConfiguredServerUrl(serverUrl);
   }
 
-  const tripId = `EXP-${Date.now().toString(36).toUpperCase()}`;
+  const tripId = customTripId || `EXP-${Date.now().toString(36).toUpperCase()}`;
   gravityEst = null;
   latestAccel = { x: 0, y: 0, z: 1.0 };
   latestGyro = { x: 0, y: 0, z: 0 };
@@ -639,9 +644,13 @@ export async function startBackgroundTrip({ userId = 'guest_driver', token = nul
   // Notify Central Brain
   const startGps = telemetryState.lastGps || { latitude: 12.9716, longitude: 77.5946 };
   try {
+    const startHeaders = { 'Content-Type': 'application/json' };
+    if (telemetryState.authToken && telemetryState.authToken !== 'guest_token') {
+      startHeaders['Authorization'] = `Bearer ${telemetryState.authToken}`;
+    }
     await fetch(`${telemetryState.serverUrl}/api/trip/start`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: startHeaders,
       body: JSON.stringify({
         trip_id: tripId,
         user_id: userId,
@@ -696,9 +705,13 @@ export async function stopBackgroundTrip() {
 
   let serverResponse = null;
   try {
+    const endHeaders = { 'Content-Type': 'application/json' };
+    if (finalSnapshot.authToken && finalSnapshot.authToken !== 'guest_token') {
+      endHeaders['Authorization'] = `Bearer ${finalSnapshot.authToken}`;
+    }
     const res = await fetch(`${finalSnapshot.serverUrl}/api/trip/end`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: endHeaders,
       body: JSON.stringify({
         trip_id: finalSnapshot.tripId,
         user_id: finalSnapshot.userId,

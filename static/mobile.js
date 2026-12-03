@@ -54,8 +54,21 @@ const mobileState = {
   anomalyMarkersGroup: null,
   activeBasemap: 'google_roadmap',
   miniMapLayer: null,
-  fullMapLayer: null
+  fullMapLayer: null,
+  nativeHazardPollTs: 0
 };
+
+function isNativeApkBridge() {
+  return typeof window !== 'undefined' && (!!window.ReactNativeWebView || !!window.__NANONAVS_NATIVE_APP__);
+}
+
+function postToNativeBridge(msg) {
+  if (typeof window !== 'undefined' && window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+    try {
+      window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+    } catch (e) {}
+  }
+}
 
 // ── Initialization ───────────────────────────────────────────────────────────
 
@@ -64,12 +77,19 @@ document.addEventListener('DOMContentLoaded', () => {
   initNavigationTabs();
   initMobileMaps();
   initMobileOscilloscope();
-  initWorker();
+  if (!isNativeApkBridge()) {
+    initWorker();
+  }
   initActionListeners();
   initBackgroundLifecycle();
-  registerServiceWorker();
+  if (!isNativeApkBridge()) {
+    registerServiceWorker();
+  }
   fetchUniversalHazards();
   restoreActiveTripIfAny();
+  if (isNativeApkBridge()) {
+    postToNativeBridge({ type: 'NATIVE_GET_STATUS' });
+  }
   
   if (window.lucide) window.lucide.createIcons();
 });
@@ -121,6 +141,11 @@ function setAuthenticatedUser(user) {
   } catch (e) {}
   updateUserUI();
   document.getElementById('auth-modal').classList.remove('open');
+  postToNativeBridge({
+    type: 'NATIVE_AUTH_SYNC',
+    userId: user ? user.user_id : 'guest_driver',
+    token: mobileState.token
+  });
   loadRewardsMarketplace();
 }
 
@@ -140,6 +165,11 @@ function setGuestUser() {
     localStorage.setItem('nanonavs_user', JSON.stringify(mobileState.user));
   } catch (e) {}
   updateUserUI();
+  postToNativeBridge({
+    type: 'NATIVE_AUTH_SYNC',
+    userId: 'guest_driver',
+    token: 'guest_token'
+  });
   loadRewardsMarketplace();
 }
 
@@ -492,10 +522,25 @@ async function startTrip() {
   document.getElementById('btn-trip-text').innerText = 'END TRIP';
   document.getElementById('btn-trip-icon').setAttribute('data-lucide', 'square');
   document.getElementById('btn-mobile-flag').disabled = false;
-  document.getElementById('cockpit-mode-label').innerText = 'Calibrating Sensors (4s)...';
+  document.getElementById('cockpit-mode-label').innerText = isNativeApkBridge()
+    ? 'Native Lock-Screen Background Armed...'
+    : 'Calibrating Sensors (4s)...';
   const bgBanner = document.getElementById('mobile-bg-keepalive-banner');
   if (bgBanner) bgBanner.style.display = 'flex';
   if (window.lucide) window.lucide.createIcons();
+
+  // In standalone Android APK, delegate GPS + IMU + Foreground Service directly to Native Engine
+  if (isNativeApkBridge()) {
+    persistMobileTripState();
+    postToNativeBridge({
+      type: 'NATIVE_START_TRIP',
+      tripId: mobileState.tripId,
+      userId: mobileState.user ? mobileState.user.user_id : 'guest_driver',
+      token: mobileState.token,
+      serverUrl: window.location.origin
+    });
+    return;
+  }
 
   // Background keepalive, worker reset/heartbeat & wake-lock
   acquireWakeLock();
@@ -571,6 +616,12 @@ async function stopTrip() {
   const bgBanner = document.getElementById('mobile-bg-keepalive-banner');
   if (bgBanner) bgBanner.style.display = 'none';
   if (window.lucide) window.lucide.createIcons();
+
+  if (isNativeApkBridge()) {
+    clearPersistedMobileTripState();
+    postToNativeBridge({ type: 'NATIVE_STOP_TRIP' });
+    return;
+  }
 
   // Stop sensors, worker heartbeat & release locks
   stopHardwareSensors();
@@ -1249,6 +1300,7 @@ function initActionListeners() {
         updateUserUI();
       }
       showMobileToast('Hazard flagged for verification (civic report • 0 pts).');
+      postToNativeBridge({ type: 'NATIVE_FLAG_HAZARD' });
       fetchUniversalHazards();
     } catch (e) {
       console.warn('Flag error:', e);
@@ -1837,10 +1889,108 @@ function restoreActiveTripIfAny() {
     if (bgBanner) bgBanner.style.display = 'flex';
     document.getElementById('mobile-packets-label').innerText = `${mobileState.packetsStreamed} pkts streamed`;
 
-    startHardwareSensors();
-    if (mobileState.sensorWorker) {
-      mobileState.sensorWorker.postMessage({ type: 'START_HEARTBEAT' });
+    if (!isNativeApkBridge()) {
+      startHardwareSensors();
+      if (mobileState.sensorWorker) {
+        mobileState.sensorWorker.postMessage({ type: 'START_HEARTBEAT' });
+      }
+      flushMobileOfflineFrames();
+    } else {
+      postToNativeBridge({ type: 'NATIVE_GET_STATUS' });
     }
-    flushMobileOfflineFrames();
   } catch (e) {}
 }
+
+// ── Native APK WebView Bridge Callbacks ──────────────────────────────────────
+
+window.onNativeTelemetryTick = function (snap) {
+  if (!snap) return;
+  try {
+    if (snap.tripActive && !mobileState.tripActive) {
+      mobileState.tripActive = true;
+      mobileState.tripId = snap.tripId || mobileState.tripId;
+      mobileState.startTime = snap.startTime || Date.now();
+      const btn = document.getElementById('btn-mobile-toggle-trip');
+      if (btn) btn.classList.add('active');
+      const txt = document.getElementById('btn-trip-text');
+      if (txt) txt.innerText = 'END TRIP';
+      const icon = document.getElementById('btn-trip-icon');
+      if (icon) icon.setAttribute('data-lucide', 'square');
+      const flagBtn = document.getElementById('btn-mobile-flag');
+      if (flagBtn) flagBtn.disabled = false;
+      const bgBanner = document.getElementById('mobile-bg-keepalive-banner');
+      if (bgBanner) bgBanner.style.display = 'flex';
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    mobileState.currentSpeed = Math.round(snap.speed || 0);
+    mobileState.tripDistanceKm = snap.tripDistanceKm || mobileState.tripDistanceKm || 0;
+    mobileState.packetsStreamed = snap.packetsStreamed || 0;
+    mobileState.roadQualityScore = snap.roadScore !== undefined ? snap.roadScore : mobileState.roadQualityScore;
+
+    const prevHazards = mobileState.anomaliesDetected || 0;
+    mobileState.anomaliesDetected = snap.hazardsCount || 0;
+
+    const speedEl = document.getElementById('mobile-hud-speed');
+    if (speedEl) speedEl.innerText = mobileState.currentSpeed;
+    const gEl = document.getElementById('mobile-hud-g');
+    if (gEl) gEl.innerText = `${(snap.verticalG || 1.0).toFixed(2)}g`;
+    const gyroEl = document.getElementById('mobile-hud-gyro');
+    if (gyroEl) gyroEl.innerText = (snap.gyroVal || 0).toFixed(2);
+    const scoreEl = document.getElementById('mobile-hud-score');
+    if (scoreEl) scoreEl.innerText = mobileState.roadQualityScore;
+    const pktEl = document.getElementById('mobile-packets-label');
+    if (pktEl) pktEl.innerText = `${mobileState.packetsStreamed} pkts streamed`;
+
+    const guardBanner = document.getElementById('mobile-guard-alert');
+    if (guardBanner) guardBanner.style.display = snap.handlingAlert ? 'flex' : 'none';
+
+    const modeLabel = document.getElementById('cockpit-mode-label');
+    if (modeLabel && snap.tripActive) {
+      modeLabel.innerText = snap.backgroundMode === 'background_service'
+        ? (mobileState.currentSpeed >= 15 ? 'Lock-Screen Service Active' : (mobileState.currentSpeed >= 2 ? 'Traffic Crawl • Lock-Screen Safe' : 'Stationary • Battery Saver (15s)'))
+        : 'Native Sensors Active (Foreground)';
+    }
+
+    updateOscilloscope(snap.verticalG || 1.0);
+
+    if (snap.lastGps && snap.lastGps.latitude && snap.lastGps.longitude) {
+      const h = snap.lastGps.heading || mobileState.lastHeading || 0;
+      mobileState.lastHeading = h;
+      mobileState.lastGps = {
+        lat: snap.lastGps.latitude,
+        lon: snap.lastGps.longitude,
+        speed: mobileState.currentSpeed,
+        alt: snap.lastGps.altitude_m || 920,
+        heading: h
+      };
+      updateMobileVehicleMarker(snap.lastGps.latitude, snap.lastGps.longitude, h);
+
+      const acc = snap.lastGps.accuracy || 20;
+      const accLabel = document.getElementById('gps-accuracy-label');
+      if (accLabel) {
+        accLabel.innerText = `GPS: ±${Math.round(acc)}m`;
+      }
+    }
+
+    const nowMs = Date.now();
+    if (mobileState.anomaliesDetected > prevHazards || (snap.tripActive && (nowMs - (mobileState.nativeHazardPollTs || 0)) > 12000)) {
+      mobileState.nativeHazardPollTs = nowMs;
+      fetchUniversalHazards();
+    }
+  } catch (e) {}
+};
+
+window.onNativeTripEnded = function (payload) {
+  try {
+    const snap = (payload && payload.snapshot) || {};
+    const dist = parseFloat((snap.tripDistanceKm || mobileState.tripDistanceKm || 0).toFixed(2));
+    const srv = (payload && payload.serverResponse) || {
+      points_earned: 0,
+      report: { road_quality_score: mobileState.roadQualityScore, anomaly_count: mobileState.anomaliesDetected }
+    };
+    clearPersistedMobileTripState();
+    openTripReport(srv, dist);
+    fetchUniversalHazards();
+  } catch (e) {}
+};

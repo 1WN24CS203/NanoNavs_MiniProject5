@@ -1215,3 +1215,150 @@ class TestSlide13ConfidenceFormulaAndCalibratedRating:
         assert report.road_quality_score <= 85.0
 
 
+class TestTrafficSpeedGaitAndAntiAbuseRewards:
+    """Tests crawling traffic detection (2-14 km/h), oscillating walk rejection, and anti-abuse rewards."""
+
+    @classmethod
+    def setup_class(cls):
+        from starlette.testclient import TestClient
+        from server import app
+        cls.client = TestClient(app)
+
+    def test_slow_traffic_crawl_detects_pothole_and_hump(self):
+        detector = AnomalyDetector(min_confidence=0.35)
+        # Stationary (< 2 km/h) must still reject shakes
+        stat_frames = [
+            SensorFrame(
+                frame_id=f"ST-{i}",
+                timestamp=3000.0 + i * 0.1,
+                gps=GPSCoordinate(12.97, 77.59),
+                accelerometer=AccelerometerReading(0.0, 0.0, 1.85 if i == 6 else 1.0, 3000.0 + i * 0.1),
+                vehicle_speed_kmh=0.5,
+            )
+            for i in range(10)
+        ]
+        assert detector.process_batch(stat_frames) == []
+
+        # Bumper-to-bumper traffic at 2.5 km/h hitting a deep isolated pothole after calm rolling
+        detector.reset()
+        crawl_frames = [
+            SensorFrame(
+                frame_id=f"TR-{i}",
+                timestamp=3100.0 + i * 0.1,
+                gps=GPSCoordinate(12.97, 77.59),
+                accelerometer=AccelerometerReading(0.0, 0.0, 1.75 if i == 8 else 1.0, 3100.0 + i * 0.1),
+                vehicle_speed_kmh=2.5,
+            )
+            for i in range(12)
+        ]
+        crawl_dets = detector.process_batch(crawl_frames)
+        assert len(crawl_dets) >= 1
+        assert crawl_dets[0].anomaly_type == AnomalyType.POTHOLE
+
+        # Crawling traffic at 11 km/h crossing a sustained speed hump
+        detector.reset()
+        z_seq = [1.0, 1.0, 1.0, 1.0, 1.0, 1.12, 1.38, 1.56, 1.48, 1.18, 1.0]
+        hump_crawl = [
+            SensorFrame(
+                frame_id=f"HC-{i}",
+                timestamp=3200.0 + i * 0.1,
+                gps=GPSCoordinate(12.97, 77.59),
+                accelerometer=AccelerometerReading(0.0, 0.0, z, 3200.0 + i * 0.1),
+                vehicle_speed_kmh=11.0,
+            )
+            for i, z in enumerate(z_seq)
+        ]
+        hump_dets = detector.process_batch(hump_crawl)
+        assert len(hump_dets) >= 1
+        assert hump_dets[0].anomaly_type == AnomalyType.SPEED_BUMP
+
+    def test_oscillating_walk_gait_rejected_across_speeds(self):
+        detector = AnomalyDetector(min_confidence=0.35)
+        walk_z = [1.0, 1.25, 0.78, 1.28, 0.75, 1.24, 0.80, 1.26, 0.77, 1.25, 0.78, 1.24]
+        for walk_speed in (4.5, 13.5):
+            detector.reset()
+            frames = [
+                SensorFrame(
+                    frame_id=f"WK-{walk_speed}-{i}",
+                    timestamp=3300.0 + i * 0.1,
+                    gps=GPSCoordinate(12.97, 77.59),
+                    accelerometer=AccelerometerReading(0.0, 0.0, z, 3300.0 + i * 0.1),
+                    vehicle_speed_kmh=walk_speed,
+                )
+                for i, z in enumerate(walk_z)
+            ]
+            # Continuous alternating oscillation must trigger walking gait rejection and emit 0 road hazards
+            assert detector._is_pedestrian_gait(walk_speed) is False  # before feeding
+            dets = detector.process_batch(frames)
+            assert len(dets) == 0
+            assert detector._is_pedestrian_gait(walk_speed) is True
+
+    def test_no_points_for_instant_stop_or_manual_flag(self):
+        uname = f"antiabuse_{os.getpid()}_{int(time.time() * 100) % 10000}"
+        signup = self.client.post("/api/auth/signup", json={
+            "username": uname,
+            "email": f"{uname}@test.com",
+            "password": "AntiAbuse@1",
+            "full_name": "Zero Abuse Tester",
+        })
+        assert signup.status_code == 200
+        tok = signup.json()["token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+        assert signup.json()["user"]["points_balance"] == 5
+
+        # 1. Start and immediately stop trip without moving -> 0 reward points
+        t1 = f"ZERO-TRIP-{os.getpid()}"
+        self.client.post("/api/trip/start", headers=headers, json={
+            "trip_id": t1, "start_lat": 12.97, "start_lon": 77.59, "end_lat": 12.97, "end_lon": 77.59
+        })
+        end1 = self.client.post("/api/trip/end", headers=headers, json={
+            "trip_id": t1, "distance_km": 0.0, "duration_sec": 3.0
+        })
+        assert end1.status_code == 200
+        assert end1.json()["points_earned"] == 0
+        assert end1.json()["reward_qualified"] is False
+
+        # 2. Stationary frames + spoofed distance_km -> server verifies GPS displacement -> 0 points
+        t2 = f"SPOOF-TRIP-{os.getpid()}"
+        self.client.post("/api/trip/start", headers=headers, json={
+            "trip_id": t2, "start_lat": 12.97, "start_lon": 77.59, "end_lat": 12.97, "end_lon": 77.59
+        })
+        for idx in range(6):
+            self.client.post("/api/trip/frame", headers=headers, json={
+                "trip_id": t2,
+                "timestamp": 4000.0 + idx,
+                "latitude": 12.97,
+                "longitude": 77.59,
+                "accel_x": 0.0,
+                "accel_y": 0.0,
+                "accel_z": 1.0,
+                "speed_kmh": 0.0,
+            })
+        end2 = self.client.post("/api/trip/end", headers=headers, json={
+            "trip_id": t2, "distance_km": 4.0, "duration_sec": 60.0
+        })
+        assert end2.status_code == 200
+        assert end2.json()["points_earned"] == 0
+        assert end2.json()["reward_qualified"] is False
+
+        # 3. Manual "Mark/Flag Anomaly" keeps civic feature active but awards 0 points
+        flag_res = self.client.post("/api/anomalies/report", headers=headers, json={
+            "anomaly_type": "pothole",
+            "severity": "moderate",
+            "latitude": 12.98222 + ((int(time.time() * 100) % 40) * 0.001),
+            "longitude": 77.61222,
+            "description": "Manual mark without reward test",
+        })
+        assert flag_res.status_code == 200
+        assert flag_res.json()["points_earned"] == 0
+        assert flag_res.json()["anomaly"]["status"] == "auto_flagged"
+
+        # Balance must remain strictly unchanged (5 welcome pts only)
+        me_res = self.client.get("/api/auth/me", headers=headers)
+        assert me_res.status_code == 200
+        assert me_res.json()["user"]["points_balance"] == 5
+
+        self.client.post(f"/api/anomalies/{flag_res.json()['anomaly']['anomaly_id']}/resolve")
+
+
+

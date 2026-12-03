@@ -481,6 +481,8 @@ async function startTrip() {
   mobileState.lastGyro = { x: 0, y: 0, z: 0 };
   mobileState.packetsStreamed = 0;
   mobileState.anomaliesDetected = 0;
+  mobileState.tripDistanceKm = 0;
+  mobileState.gaitActiveUntil = 0;
   mobileState.detectedAnomaliesList = [];
   mobileState.roadQualityScore = 100;
 
@@ -580,9 +582,9 @@ async function stopTrip() {
   clearPersistedMobileTripState();
   await flushMobileOfflineFrames();
 
-  // Finalize trip on server
+  // Finalize trip on server using real accumulated GPS distance (no fake 0.2 km floor)
   const durationSec = (Date.now() - mobileState.startTime) / 1000;
-  const distanceKm = Math.max(0.2, (mobileState.currentSpeed * (durationSec / 3600)));
+  const distanceKm = parseFloat((mobileState.tripDistanceKm || 0).toFixed(2));
 
   try {
     const endHeaders = { 'Content-Type': 'application/json' };
@@ -609,15 +611,20 @@ async function stopTrip() {
     const data = await res.json();
     openTripReport(data, distanceKm);
   } catch (err) {
+    const fallbackPts = (distanceKm >= 0.25 && durationSec >= 20)
+      ? Math.min(9, Math.max(1, Math.round(distanceKm * 1.0)))
+      : 0;
     openTripReport({
-      points_earned: Math.min(9, Math.max(1, Math.round(distanceKm * 1.0))),
+      points_earned: fallbackPts,
+      reward_qualified: fallbackPts > 0,
+      reward_reason: fallbackPts > 0 ? 'Trip verified' : 'No movement (<250m or <20s) — 0 points awarded',
       report: { road_quality_score: mobileState.roadQualityScore, anomaly_count: mobileState.anomaliesDetected }
     }, distanceKm);
   }
 }
 
 function openTripReport(data, distanceKm) {
-  const pts = data.points_earned !== undefined ? data.points_earned : Math.min(9, Math.max(1, Math.round(distanceKm * 1.0)));
+  const pts = data.points_earned !== undefined ? data.points_earned : 0;
   document.getElementById('report-earned-pts').innerText = pts;
   
   if (data.calibrated_user) {
@@ -626,15 +633,20 @@ function openTripReport(data, distanceKm) {
   } else if (mobileState.user) {
     if (data.new_points_balance !== undefined && data.new_points_balance !== null) {
       mobileState.user.points_balance = data.new_points_balance;
-    } else {
+    } else if (pts > 0) {
       mobileState.user.points_balance = (mobileState.user.points_balance || 0) + pts;
     }
-    mobileState.user.km_driven = (mobileState.user.km_driven || 0) + distanceKm;
+    if (pts > 0) {
+      mobileState.user.km_driven = (mobileState.user.km_driven || 0) + distanceKm;
+    }
     updateUserUI();
   }
 
   const currentBal = mobileState.user ? mobileState.user.points_balance : (5 + pts);
-  document.getElementById('report-new-balance').innerText = `New Balance: ${currentBal} pts`;
+  const subTxt = pts > 0
+    ? `New Balance: ${currentBal} pts`
+    : `No movement (<250m / <20s) • Balance: ${currentBal} pts`;
+  document.getElementById('report-new-balance').innerText = subTxt;
   document.getElementById('rep-dist-val').innerText = `${distanceKm.toFixed(1)} km`;
   document.getElementById('rep-score-val').innerText = mobileState.roadQualityScore;
   document.getElementById('rep-anom-val').innerText = mobileState.anomaliesDetected;
@@ -801,8 +813,9 @@ function onGeolocationUpdate(pos) {
     }
   }
 
-  // Accumulate audited distance only when vehicle is in motion (>= 8 km/h)
-  if (acc <= 35 && speedKmh >= 8.0 && distMeters > 0 && distMeters < 500) {
+  // Accumulate audited distance when vehicle is moving (>= 2 km/h, suppressing walking/stationary jitter)
+  const walkingNow = Date.now() < (mobileState.gaitActiveUntil || 0);
+  if (!walkingNow && acc <= 40 && speedKmh >= 2.0 && distMeters >= 4.0 && distMeters < 500) {
     mobileState.tripDistanceKm = (mobileState.tripDistanceKm || 0) + (distMeters / 1000);
   }
 
@@ -810,13 +823,17 @@ function onGeolocationUpdate(pos) {
   mobileState.currentSpeed = speedKmh;
   document.getElementById('mobile-hud-speed').innerText = speedKmh;
 
-  // 3. Cockpit status label reflecting vehicle movement state
+  // 3. Cockpit status label reflecting vehicle movement state & traffic crawl
   const modeLabel = document.getElementById('cockpit-mode-label');
   if (modeLabel) {
-    if (speedKmh >= 15) {
+    if (walkingNow) {
+      modeLabel.innerText = 'Walking Gait Detected • Paused';
+    } else if (speedKmh >= 15) {
       modeLabel.innerText = 'Active Road Telemetry Stream';
+    } else if (speedKmh >= 2) {
+      modeLabel.innerText = 'Traffic Crawl Mode (2–14 km/h)';
     } else {
-      modeLabel.innerText = 'Vehicle Standby / Stationary (<15 km/h)';
+      modeLabel.innerText = 'Stationary / Parked (<2 km/h)';
     }
   }
 
@@ -854,7 +871,11 @@ function dispatchSensorPacket(xG, yG, zG, forcedDb, forceSend = false) {
     ? 'Background Collecting'
     : (nowMs < (mobileState.warmupUntil || 0)
       ? 'Calibrating'
-      : ((mobileState.currentSpeed || 0) >= 15 ? 'Active Streaming' : 'Standby (<15 km/h)'));
+      : (nowMs < (mobileState.gaitActiveUntil || 0)
+        ? 'Walking Paused'
+        : ((mobileState.currentSpeed || 0) >= 15
+          ? 'Active Streaming'
+          : ((mobileState.currentSpeed || 0) >= 2 ? 'Traffic Crawl (2-14 km/h)' : 'Stationary (<2 km/h)'))));
 
   const frame = {
     trip_id: mobileState.tripId,
@@ -1226,11 +1247,8 @@ function initActionListeners() {
       if (data && data.calibrated_user) {
         mobileState.user = data.calibrated_user;
         updateUserUI();
-      } else if (mobileState.user) {
-        mobileState.user.points_balance += 2;
-        updateUserUI();
       }
-      showMobileToast('Hazard auto-flagged! +2 NanoPoints • Pending employee verification.');
+      showMobileToast('Hazard flagged for verification (civic report • 0 pts).');
       fetchUniversalHazards();
     } catch (e) {
       console.warn('Flag error:', e);
@@ -1525,12 +1543,12 @@ function releaseWakeLock() {
 
 function initWorker() {
   try {
-    mobileState.sensorWorker = new Worker('/static/sensor-worker.js?v=5.1.0');
+    mobileState.sensorWorker = new Worker('/static/sensor-worker.js?v=5.4.0');
     mobileState.sensorWorker.onmessage = async (e) => {
       if (!e.data) return;
       if (e.data.type === 'ANOMALY_TRIGGER' || e.data.type === 'ANOMALY_DETECTED') {
         const p = e.data.payload;
-        if (!p || mobileState.currentSpeed < 15.0) return;
+        if (!p || mobileState.currentSpeed < 2.0) return;
         const now = Date.now();
         if (now < (mobileState.warmupUntil || 0)) return;
         // Stream spike straight to /api/trip/frame so server AnomalyDetector scores severity authoritatively
@@ -1548,6 +1566,9 @@ function initWorker() {
         }
         persistMobileTripState();
       } else if (e.data.type === 'GAIT_DETECTED') {
+        mobileState.gaitActiveUntil = Date.now() + 2500;
+        const modeLabel = document.getElementById('cockpit-mode-label');
+        if (modeLabel) modeLabel.innerText = 'Walking Gait Detected • Paused';
         const gaitBanner = document.getElementById('mobile-gait-alert');
         if (gaitBanner) {
           gaitBanner.style.display = 'flex';

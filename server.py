@@ -588,10 +588,11 @@ async def report_manual_anomaly(req: ManualReportRequest, request: Request):
 
     calibrated_user = None
     if uid:
+        # Manual citizen flagging is kept as a civic feature with zero reward points to prevent abuse.
         calibrated_user = database.calibrate_user_telemetry(
             user_id=uid,
             delta_anomalies=1,
-            delta_points=2,
+            delta_points=0,
             latitude=req.latitude,
             longitude=req.longitude,
         )
@@ -606,6 +607,7 @@ async def report_manual_anomaly(req: ManualReportRequest, request: Request):
     return {
         "status": "ok",
         "is_new": is_new,
+        "points_earned": 0,
         "anomaly": record,
         "calibrated_user": calibrated_user,
         "server_time": time.time(),
@@ -956,7 +958,7 @@ async def start_trip(req: StartTripRequest, request: Request):
         min_confidence=0.38,
         enable_acoustic=True,
         enable_handling_guard=True,
-        min_speed_kmh=15.0,  # Strict vehicle driving speed gate (>= 15 km/h)
+        min_speed_kmh=2.0,   # Allow slow traffic crawling (>= 2 km/h); stationary/walking rejected via gait & speed gates
         warmup_frames=5,     # Ignore startup tap/mount settling frames on live trips
         min_cooldown_sec=2.0,  # Prevent 20km rough-road event flooding
     )
@@ -971,9 +973,13 @@ async def start_trip(req: StartTripRequest, request: Request):
         "start_lon": req.start_lon,
         "end_lat": req.end_lat,
         "end_lon": req.end_lon,
+        "last_gps_lat": req.start_lat,
+        "last_gps_lon": req.start_lon,
+        "gps_distance_km": 0.0,
         "start_time": start_ts,
         "last_loc_broadcast": 0.0,
         "packets_count": 0,
+        "packets_received": 0,
         "frames_count": 0,
         "anomalies": [],
     }
@@ -1067,10 +1073,28 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
     if req.route_name:
         meta["route_name"] = req.route_name
     meta["packets_count"] = max(meta.get("packets_count", 0) + 1, req.packets_count or 0)
+    meta["packets_received"] = meta.get("packets_received", 0) + 1
 
     # Always update real-time collector identity, location & sensor snapshot on server & DB
     now = time.time()
     gyro_omega = round(math.sqrt((req.gyro_x or 0.0) ** 2 + (req.gyro_y or 0.0) ** 2 + (req.gyro_z or 0.0) ** 2), 2)
+    # Track genuine GPS displacement server-side to stop stationary reward farming
+    if req.latitude and req.longitude:
+        prev_lat = meta.get("last_gps_lat")
+        prev_lon = meta.get("last_gps_lon")
+        if prev_lat and prev_lon and req.speed_kmh >= 2.0:
+            step_km = haversine_distance_km(prev_lat, prev_lon, req.latitude, req.longitude)
+            if 0.004 <= step_km <= 0.5:
+                meta["gps_distance_km"] = meta.get("gps_distance_km", 0.0) + step_km
+        meta["last_gps_lat"] = req.latitude
+        meta["last_gps_lon"] = req.longitude
+        meta["end_lat"] = req.latitude
+        meta["end_lon"] = req.longitude
+
+    default_sensor_state = (
+        "Active Streaming" if req.speed_kmh >= 15.0
+        else ("Traffic Crawl (2-14 km/h)" if req.speed_kmh >= 2.0 else "Stationary (<2 km/h)")
+    )
     extra_details = {
         "username": user_profile.get("username") if user_profile else None,
         "email": user_profile.get("email") if user_profile else None,
@@ -1082,12 +1106,12 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
         "started_at": meta.get("start_time", now),
         "packets_count": meta["packets_count"],
         "anomalies_count": max(len(meta.get("anomalies", [])), req.anomalies_count or 0),
-        "distance_km": round(float(req.distance_km or 0.0), 2),
+        "distance_km": round(max(float(req.distance_km or 0.0), meta.get("gps_distance_km", 0.0)), 2),
         "altitude_m": round(float(req.altitude_m or 0.0), 1),
         "vertical_g": round(float(req.accel_z), 2),
         "gyro_rad_s": gyro_omega,
         "acoustic_db": round(float(req.decibel_level or 0.0), 1),
-        "sensor_state": req.sensor_state or ("Active Streaming" if req.speed_kmh >= 15.0 else "Standby (<15 km/h)"),
+        "sensor_state": req.sensor_state or default_sensor_state,
     }
     if req.latitude and req.longitude:
         driver_doc = database.upsert_active_driver(
@@ -1110,8 +1134,8 @@ async def ingest_sensor_frame(req: FrameDataRequest, request: Request):
                 "active_drivers_count": len(manager.active_drivers),
             })
 
-    # HARD GATE: Reject road anomaly detection if vehicle is stationary or moving under 15 km/h
-    if req.speed_kmh < 15.0:
+    # HARD GATE: Reject stationary devices (< 2 km/h), while allowing slow crawling traffic (>= 2 km/h)
+    if req.speed_kmh < 2.0:
         return {"detected": False, "reason": "vehicle_speed_below_threshold", "speed_kmh": req.speed_kmh}
 
     gps = GPSCoordinate(
@@ -1223,21 +1247,28 @@ async def end_trip(req: EndTripRequest, request: Request):
             except Exception:
                 pass
 
-    distance_km = req.distance_km or 0.0
-    if distance_km <= 0.0 and meta.get("start_lat") and meta.get("end_lat"):
-        distance_km = haversine_distance_km(
-            meta["start_lat"], meta["start_lon"],
-            meta["end_lat"], meta["end_lon"],
-        )
+    distance_km = max(0.0, float(req.distance_km or 0.0))
+    server_gps_dist = float(meta.get("gps_distance_km", 0.0) or 0.0)
+    if distance_km <= 0.0:
+        if server_gps_dist > 0.0:
+            distance_km = server_gps_dist
+        elif meta.get("start_lat") and meta.get("end_lat"):
+            distance_km = haversine_distance_km(
+                meta["start_lat"], meta["start_lon"],
+                meta["end_lat"], meta["end_lon"],
+            )
+    elif max(meta.get("frames_count", 0), meta.get("packets_received", 0)) >= 5 and server_gps_dist < 0.05:
+        # Live telemetry streamed frames/packets without physical GPS movement: enforce true displacement
+        distance_km = min(distance_km, server_gps_dist)
 
-    duration_sec = req.duration_sec or (time.time() - meta.get("start_time", time.time()))
+    duration_sec = req.duration_sec if req.duration_sec is not None else (time.time() - meta.get("start_time", time.time()))
 
     generator = ReportGenerator()
     total_frames = meta.get("frames_count", len(frames))
     report = generator.generate(
         anomalies=detected,
         route_name=req.route_name or meta.get("route_name", "Live Navigation Trip"),
-        total_distance_km=max(0.1, distance_km),
+        total_distance_km=max(0.0, distance_km),
         total_frames=max(total_frames, 1),
     )
 
@@ -1268,13 +1299,21 @@ async def end_trip(req: EndTripRequest, request: Request):
     database.remove_active_driver(user_id)
     await manager.remove_driver(user_id)
 
-    # Award single-digit driver reward points and calibrate user's DB profile
-    dist_pts = max(1, int(round(distance_km * 1.0)))
-    anom_pts = len(detected) * 2
-    points_earned = min(9, dist_pts + anom_pts)
+    # Only award NanoPoints if the vehicle genuinely travelled (>= 0.25 km and >= 20s).
+    # Prevents instant start/stop or stationary zero-movement point farming.
+    qualified_trip = (distance_km >= 0.25 and duration_sec >= 20.0)
+    if qualified_trip:
+        dist_pts = max(1, int(round(distance_km * 1.0)))
+        anom_pts = len(detected) * 2
+        points_earned = min(9, dist_pts + anom_pts)
+        reward_reason = "Trip verified and rewarded"
+    else:
+        points_earned = 0
+        reward_reason = "Trip too short or no movement (<250m or <20s) — 0 points awarded"
+
     calibrated_user = database.calibrate_user_telemetry(
         user_id=user_id,
-        delta_km=distance_km,
+        delta_km=distance_km if qualified_trip else 0.0,
         delta_anomalies=len(detected) if not frames else 0,
         delta_points=points_earned,
         latitude=end_lat if end_lat else None,
@@ -1295,6 +1334,8 @@ async def end_trip(req: EndTripRequest, request: Request):
         "report": report.to_dict(),
         "saved_trip": saved_trip,
         "points_earned": points_earned,
+        "reward_qualified": qualified_trip,
+        "reward_reason": reward_reason,
         "new_points_balance": new_points_balance,
         "calibrated_user": calibrated_user,
     }

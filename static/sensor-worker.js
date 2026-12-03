@@ -14,9 +14,11 @@ const THRESHOLD_PHONE_HANDLING_SPIKE_OMEGA = 3.4; // Immediate reject on sharp p
 const THRESHOLD_PHONE_HANDLING_OMEGA = 2.5; // Sustained >=3 frames indicates handling, allows bus lurch
 const SPEED_AMPLIFICATION_FACTOR = 0.008;
 const MAX_SPEED_AMPLIFICATION = 1.30;
-const SPEED_PEDESTRIAN_MAX_KMH = 12.0; // Walking & running occur below 12 km/h
+const SPEED_MIN_TRAFFIC_KMH = 2.0; // Allow slow bumper-to-bumper traffic detection (>= 2 km/h)
+const SPEED_PEDESTRIAN_MAX_KMH = 20.0; // Upper bound where oscillating step waveform is checked
 
 let windowBuffer = [];
+let oscHistory = [];
 let baselineHistory = [];
 let windowSize = 5;
 let cooldownFrames = 0;
@@ -33,6 +35,7 @@ self.onmessage = function (e) {
     if (payload && payload.enableHandlingGuard !== undefined) enableHandlingGuard = payload.enableHandlingGuard;
     if (payload && payload.reset) {
       windowBuffer = [];
+      oscHistory = [];
       baselineHistory = [];
       cooldownFrames = 0;
       gravityTracker = null;
@@ -104,6 +107,10 @@ function processSensorFrame(rawFrame) {
   if (windowBuffer.length > windowSize) {
     windowBuffer.shift();
   }
+  oscHistory.push((az - (gravityTracker ? gravityTracker.z : 1.0)));
+  if (oscHistory.length > 16) {
+    oscHistory.shift();
+  }
 
   // Startup calibration warmup: ignore tap/pocket-settling frames right after Start Trip
   if (warmupRemaining > 0) {
@@ -119,10 +126,10 @@ function processSensorFrame(rawFrame) {
 
   if (windowBuffer.length < 3) return;
 
-  // 1. HARD GATE: Vehicle Motion Gate (Review 2 Slide 10: Minimum 15.0 km/h)
-  // Road hazards (potholes, bumps, cracks) ONLY occur when driving in a vehicle on a road.
-  // Suppresses all detection while stationary in bed, propped on a desk, or parked.
-  if (!frame.speed_kmh || frame.speed_kmh < 15.0) {
+  // 1. HARD GATE: Stationary Rejection Gate (< 2.0 km/h)
+  // Allows real potholes & speed humps at slow crawling traffic (2-14 km/h),
+  // while rejecting parked/desk/room stationary shakes (< 2 km/h).
+  if (!frame.speed_kmh || frame.speed_kmh < SPEED_MIN_TRAFFIC_KMH) {
     return;
   }
 
@@ -147,8 +154,10 @@ function processSensorFrame(rawFrame) {
     }
   }
 
-  // 3. Pedestrian Walking & Running Gait Filter (< 12 km/h)
-  if (frame.speed_kmh < SPEED_PEDESTRIAN_MAX_KMH && isPedestrianGait()) {
+  // 3. Oscillation-based Pedestrian Walking & Running Gait Filter
+  // Inspects sustained alternating graph fluctuations + speed context so walking is filtered
+  // without dropping genuine traffic bumps/potholes at 2-12 km/h.
+  if (isPedestrianGait(frame.speed_kmh)) {
     self.postMessage({
       type: 'GAIT_DETECTED',
       payload: { speed_kmh: frame.speed_kmh, timestamp: frame.timestamp }
@@ -187,6 +196,10 @@ function processSensorFrame(rawFrame) {
   if (vMag < dynamicNoiseFloor) {
     return; // Normal vehicle vibration floor — ignore
   }
+  // In slow stop-and-go traffic (< 10 km/h), ignore minor <0.28g brake nods
+  if (frame.speed_kmh < 10.0 && vMag < 0.28) {
+    return;
+  }
 
   // Calibrated speed & suspension-adjusted sensitivity matching server detector.py
   let speedFactor = 1.0;
@@ -194,6 +207,19 @@ function processSensorFrame(rawFrame) {
     speedFactor = Math.min(MAX_SPEED_AMPLIFICATION, 1.0 + (frame.speed_kmh - 30) * SPEED_AMPLIFICATION_FACTOR);
   }
   const adjustedVMag = vMag * speedFactor * suspensionGain;
+
+  // Do not prematurely tag an actively rising ramp or alternating step reversal (<20 km/h) as a crack
+  if (adjustedVMag < THRESHOLD_POTHOLE_G && windowBuffer.length >= 2) {
+    const gz = gravityTracker ? gravityTracker.z : 1.0;
+    const prevSigned = (windowBuffer[windowBuffer.length - 2].accelerometer.z || 1.0) - gz;
+    const currSigned = (windowBuffer[windowBuffer.length - 1].accelerometer.z || 1.0) - gz;
+    if (Math.abs(prevSigned) >= 0.10 && Math.abs(currSigned) > Math.abs(prevSigned) + 0.05) {
+      return;
+    }
+    if (frame.speed_kmh < 20.0 && (prevSigned * currSigned) < -0.015) {
+      return;
+    }
+  }
 
   let anomalyType = null;
   let sAcc = 0.0;
@@ -268,22 +294,41 @@ function isHumpWaveform(frame, adjustedVMag) {
   return (isSymmetricBump() && elevatedPos >= 2) || elevatedPos >= 3;
 }
 
-function isPedestrianGait() {
-  if (windowBuffer.length < 3) return false;
-  // Examine vertical acceleration history for rhythmic human cadence (1.5 - 3.2 Hz)
-  let crossings = 0;
-  let hasStepSpike = false;
-  for (let i = 1; i < windowBuffer.length; i++) {
-    const prevDev = (windowBuffer[i - 1].accelerometer.z || 1.0) - 1.0;
-    const currDev = (windowBuffer[i].accelerometer.z || 1.0) - 1.0;
-    if ((prevDev * currDev) < 0) {
-      crossings++;
-    }
-    if (Math.abs(currDev) >= 0.18) {
-      hasStepSpike = true;
+function isPedestrianGait(speedKmh) {
+  if (speedKmh >= SPEED_PEDESTRIAN_MAX_KMH) return false;
+  const hist = oscHistory.length >= 5
+    ? oscHistory
+    : windowBuffer.map((f) => (f.accelerometer.z || 1.0) - (gravityTracker ? gravityTracker.z : 1.0));
+  if (hist.length < 4) return false;
+
+  const phases = [];
+  let activeSamples = 0;
+  for (let i = 0; i < hist.length; i++) {
+    const d = hist[i];
+    const ad = Math.abs(d);
+    if (ad >= 0.08) activeSamples++;
+    if (ad < 0.06) continue;
+    const sign = d > 0 ? 1 : -1;
+    if (phases.length && phases[phases.length - 1].sign === sign) {
+      if (ad > phases[phases.length - 1].peak) phases[phases.length - 1].peak = ad;
+    } else {
+      phases.push({ sign, peak: ad });
     }
   }
-  return hasStepSpike && crossings >= 1;
+
+  const sigPhases = phases.filter((p) => p.peak >= 0.11);
+  if (sigPhases.length < 3) return false;
+  const posPeaks = sigPhases.filter((p) => p.sign > 0).map((p) => p.peak);
+  const negPeaks = sigPhases.filter((p) => p.sign < 0).map((p) => p.peak);
+  if (posPeaks.length < 2 || negPeaks.length < 2) return false;
+
+  const allPeaks = sigPhases.map((p) => p.peak).sort((a, b) => b - a);
+  const activeRatio = activeSamples / hist.length;
+  const alternations = sigPhases.length - 1;
+  if (activeRatio < 0.42 || alternations < 3 || allPeaks[2] < 0.12) return false;
+
+  if (speedKmh < 12.0) return true;
+  return alternations >= 4 && activeRatio >= 0.50 && allPeaks[0] < 0.95 && (allPeaks[2] / Math.max(0.01, allPeaks[0])) >= 0.35;
 }
 
 function isSymmetricBump() {

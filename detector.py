@@ -68,7 +68,7 @@ class AnomalyDetector:
         min_confidence: float = 0.4,
         enable_acoustic: bool = True,
         enable_handling_guard: bool = True,
-        min_speed_kmh: float = 15.0,
+        min_speed_kmh: float = 2.0,
         warmup_frames: int = 0,
         min_cooldown_sec: float = 0.0,
     ):
@@ -78,7 +78,7 @@ class AnomalyDetector:
             min_confidence: Minimum confidence score to emit a detection.
             enable_acoustic: Whether to use acoustic data for fusion.
             enable_handling_guard: Whether to reject false spikes from phone movements.
-            min_speed_kmh: Minimum vehicle speed required for valid road events (default 15 km/h).
+            min_speed_kmh: Minimum vehicle speed required for valid road events (default 2.0 km/h for slow traffic).
             warmup_frames: Initial settling frames ignored on live trip start (prevents tap/mount spikes).
             min_cooldown_sec: Minimum seconds between emitted events (prevents rough-road event flooding).
         """
@@ -91,6 +91,7 @@ class AnomalyDetector:
         self.min_cooldown_sec = min_cooldown_sec
         self._frames_seen = 0
         self._window: List[SensorFrame] = []
+        self._osc_history: List[float] = []
         self._detections: List[DetectedAnomaly] = []
         self._baseline_history: List[float] = []
         self._last_detection_ts: float = 0.0
@@ -111,8 +112,11 @@ class AnomalyDetector:
         if len(self._window) > self.window_size:
             self._window.pop(0)
 
-        # Update rolling vehicle/suspension vibration baseline on calm samples
+        # Track vertical oscillation waveform history (last 16 samples) for gait differentiation
         if frame.accelerometer:
+            self._osc_history.append(frame.accelerometer.z - 1.0)
+            if len(self._osc_history) > 16:
+                self._osc_history.pop(0)
             az_dev = abs(frame.accelerometer.z - 1.0)
             calm_mag = max(az_dev, 0.72 * math.sqrt(frame.accelerometer.x ** 2 + frame.accelerometer.y ** 2 + az_dev ** 2))
             if calm_mag < 0.26:
@@ -158,6 +162,7 @@ class AnomalyDetector:
     def reset(self):
         """Clear the detector state for a new route."""
         self._window.clear()
+        self._osc_history.clear()
         self._detections.clear()
         self._baseline_history.clear()
         self._last_detection_ts = 0.0
@@ -204,9 +209,10 @@ class AnomalyDetector:
         if current_frame.gps and current_frame.gps.hdop > 15.0:
             return None
 
-        # Gate 5: Pedestrian Walking & Running Gait Filter
-        # Human stepping cadence (< 12 km/h) creates rhythmic vertical oscillations that must be rejected.
-        if current_frame.vehicle_speed_kmh < 12.0 and self._is_pedestrian_gait():
+        # Gate 5: Oscillation-based Pedestrian Walking & Running Gait Filter
+        # Analyzes sustained sinusoidal graph oscillations in addition to speed (< 20 km/h)
+        # so slow-traffic pothole impacts (2-12 km/h) still detect while walking steps are rejected.
+        if self._is_pedestrian_gait(current_frame.vehicle_speed_kmh):
             return None
 
         G = 1.0  # All hard gates passed
@@ -232,6 +238,9 @@ class AnomalyDetector:
 
         if v_mag < dynamic_noise_floor:
             return None
+        # In slow stop-and-go traffic (< 10 km/h), require >= 0.28g to ignore gentle brake nods/clutch judder
+        if current_frame.vehicle_speed_kmh < 10.0 and v_mag < 0.28:
+            return None
 
         # Compute window statistics for baseline comparison
         window_z_values = [f.accelerometer.z for f in self._window]
@@ -247,15 +256,15 @@ class AnomalyDetector:
 
         adjusted_v_mag = v_mag * speed_factor * suspension_gain
 
-        # Do not prematurely tag an actively rising ramp as a minor crack/depression;
-        # wait 1 frame so broad speed humps or deep potholes reach their peak waveform first.
-        if (
-            adjusted_v_mag < THRESHOLD_POTHOLE_G
-            and len(self._window) >= 2
-            and abs(self._window[-2].accelerometer.z - 1.0) >= 0.10
-            and abs(self._window[-1].accelerometer.z - 1.0) > abs(self._window[-2].accelerometer.z - 1.0) + 0.05
-        ):
-            return None
+        # Do not prematurely tag an actively rising ramp OR an alternating step reversal below 20 km/h
+        # as a minor crack; wait 1 frame so broad speed humps peak and walking oscillations reveal cadence.
+        if adjusted_v_mag < THRESHOLD_POTHOLE_G and len(self._window) >= 2:
+            prev_dev = self._window[-2].accelerometer.z - 1.0
+            curr_dev = self._window[-1].accelerometer.z - 1.0
+            if abs(prev_dev) >= 0.10 and abs(curr_dev) > abs(prev_dev) + 0.05:
+                return None
+            if current_frame.vehicle_speed_kmh < 20.0 and (prev_dev * curr_dev) < -0.015:
+                return None
 
         # ── Waveform-first classification: Hump (speed bump) vs Pothole/Defect ──
         anomaly_type = AnomalyType.UNKNOWN
@@ -364,30 +373,64 @@ class AnomalyDetector:
 
         return detection
 
-    def _is_pedestrian_gait(self) -> bool:
+    def _is_pedestrian_gait(self, speed_kmh: Optional[float] = None) -> bool:
         """
-        Detects rhythmic human walking (1.5-2.2 Hz) or running (2.5-3.5 Hz)
-        vertical step oscillations when traveling at pedestrian speeds (< 12 km/h).
+        Detects periodic oscillating human walking/running gait from graph waveform
+        fluctuations combined with speed context:
+        - Walking produces continuous alternating + / - step excursions across ~1-2s.
+        - A traffic pothole or speed bump is an isolated impulse after calm baseline.
         """
-        if len(self._window) < 3:
+        if speed_kmh is None and self._window:
+            speed_kmh = self._window[-1].vehicle_speed_kmh
+        if speed_kmh is not None and speed_kmh >= 20.0:
             return False
 
-        # Verify speed is strictly in pedestrian range (< 12 km/h)
-        speeds = [f.vehicle_speed_kmh for f in self._window]
-        if max(speeds) >= 12.0:
+        hist = self._osc_history if len(self._osc_history) >= 5 else [f.accelerometer.z - 1.0 for f in self._window]
+        if len(hist) < 4:
             return False
 
-        z_devs = [f.accelerometer.z - 1.0 for f in self._window]
-        crossings = 0
-        has_step_impact = False
+        # Group contiguous non-deadband deviations into alternating half-cycle phases
+        phases: List[tuple] = []  # (sign, peak_abs)
+        active_samples = 0
+        for d in hist:
+            ad = abs(d)
+            if ad >= 0.08:
+                active_samples += 1
+            if ad < 0.06:
+                continue
+            sign = 1 if d > 0 else -1
+            if phases and phases[-1][0] == sign:
+                if ad > phases[-1][1]:
+                    phases[-1] = (sign, ad)
+            else:
+                phases.append((sign, ad))
 
-        for i in range(1, len(z_devs)):
-            if z_devs[i] * z_devs[i - 1] < 0:
-                crossings += 1
-            if abs(z_devs[i]) >= 0.18:
-                has_step_impact = True
+        sig_phases = [(s, p) for s, p in phases if p >= 0.11]
+        if len(sig_phases) < 3:
+            return False
 
-        return has_step_impact and crossings >= 1
+        pos_peaks = [p for s, p in sig_phases if s > 0]
+        neg_peaks = [p for s, p in sig_phases if s < 0]
+        if len(pos_peaks) < 2 or len(neg_peaks) < 2:
+            return False
+
+        all_peaks = sorted([p for _, p in sig_phases], reverse=True)
+        active_ratio = active_samples / len(hist)
+        alternations = len(sig_phases) - 1
+
+        # Rhythmic oscillation requires continuous wave activity across the graph and >= 3 steady cycles
+        if active_ratio < 0.42 or alternations < 3:
+            return False
+        if all_peaks[2] < 0.12:
+            return False
+
+        # At pedestrian speeds (< 12 km/h), sustained alternating wave confirms walking/jogging
+        if speed_kmh is not None and speed_kmh < 12.0:
+            return True
+
+        # Between 12-20 km/h (GPS speed lag/drift while briskly walking or running),
+        # require stronger multi-cycle periodic uniformity (bounded amplitude & >= 4 alternations)
+        return alternations >= 4 and active_ratio >= 0.50 and all_peaks[0] < 0.95 and (all_peaks[2] / max(0.01, all_peaks[0])) >= 0.35
 
     def _is_symmetric_bump(self) -> bool:
         """Check if the Z-axis profile is symmetric (characteristic of speed bumps)."""
